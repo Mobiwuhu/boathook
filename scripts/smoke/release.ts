@@ -238,7 +238,6 @@ esac
 				"config",
 				"global",
 				"apply",
-				"--config",
 				input,
 				"--if-revision",
 				String(initial.revision),

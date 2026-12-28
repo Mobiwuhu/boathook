@@ -595,11 +595,11 @@ boathook config global unset commands.timeout
 ```sh
 boathook --json config global export --out ./settings.jsonc
 # 编辑 settings.jsonc，将 7 替换为刚才导出的修订号
-boathook --json config global apply --config ./settings.jsonc --if-revision 7
+boathook --json config global apply ./settings.jsonc --if-revision 7
 ```
 
 - 导出保留 JSONC 原文和注释，可能含代理或插件凭据。只能在状态目录外新建私有文件（`0600`）。妥善保存，用完后删除不再需要的副本。未配置时导出 `{}`，修订号为 `0`。
-- `apply` 校验后整份替换。可用 `--config -` 从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
+- `apply` 校验后整份替换。把文件名换成 `-` 可从标准输入读取。其他人已经保存时返回 `STORAGE_CONFLICT`。导出到另一个新文件，合并自己的编辑后用新修订号提交。`STORAGE_BUSY` 表示暂时有锁冲突，先核对当前状态。回执不打印配置内容。
 - 默认状态目录为 `~/.boathook`，可用 `BOATHOOK_STATE_DIR` 另选本机私有目录。每个状态目录使用一个 `boathook.db`，共四张表。`settings` 分列保存全局 JSONC 和自动回收登记，`sessions` 保存会话生效配置、标签和最后使用时间，`session_runtime` 保存启动预留、进程身份、套接字路径和通信令牌，`templates` 管理模板版本和登录草稿。配置导出只包含全局 JSONC。
 - 会话各自核对写入修订，共享数据库的短写事务。持锁超时后，写入返回 `STORAGE_BUSY`。核对当前会话和配置状态后再重试。
 - **旧版 JSON 数据**由[发行包安装器](#升级已安装的版本)在原目录一次性迁入 SQLite。日常命令只读写当前格式。
@@ -897,7 +897,7 @@ boathook --json --session qa config inspect
 }
 ```
 
-- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate --config qa.json` 检查同一份配置。
+- **提供 `--config`** 时，`start` 和 `restart` 用指定文件或标准输入（`-`）中的严格 JSON 替换全部会话覆盖。没写的项重新取全局值，全局也没写则用内置默认。保留登录资料和标签页恢复记录。先用 `boathook config validate qa.json` 检查同一份配置。
 - **不提供 `--config`** 时，普通重开保留显式覆盖，哪怕它与当时的全局值相同。未覆盖的停机时间和插件跟随最新全局配置。Chrome 参数、代理、入口网址、窗口模式、登录检查和命令设置沿用上次启动的快照，包括留空的项。旧会话第一次重开遇到新增的快照字段时，取当前全局值或内置默认值，保存后供后续重开使用。
 - **插件按 ID 继承。** 省略 `plugins` 继承全局列表，`"plugins": []` 关闭全部继承，包括以后新增的插件。`{"id":"headers","enabled":false}` 只禁用该插件。会话声明整项替换同 ID 的插件，`options` 不做深合并。启停插件或修改选项只固定该 ID。启停插件触发会话重启时，与普通重开一样，未覆盖的插件和停机时间会刷新。覆盖 `headers` 时请写全主机范围。
 
@@ -938,7 +938,8 @@ boathook session start plain --config ./plain.json
 会话传入的数组会整体替换本机数组。省略该字段时沿用本机默认值。会话中的所有浏览器都使用保存的设置。要重新读取本机默认值，运行 `boathook session restart NAME --config path.json`，提交包含插件在内的完整配置并省略 `browser.args`。
 
 ```bash
-boathook config validate --config ./plain.json
+boathook config validate ./plain.json
+boathook config validate - < ./plain.json
 printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
   boathook session start custom --config -
 ```

@@ -59,10 +59,7 @@ function config(args: string[], input?: string | Uint8Array) {
 
 const exportTo = (path: string) => config(["global", "export", "--out", path]);
 const apply = (revision: number, input: string | Uint8Array) =>
-	config(
-		["global", "apply", "--config", "-", "--if-revision", String(revision)],
-		input,
-	);
+	config(["global", "apply", "-", "--if-revision", String(revision)], input);
 
 test("reads only explicit settings, distinguishes false from missing and never echoes secrets", () => {
 	expect(config(["global", "show"]).data).toEqual({
@@ -197,7 +194,7 @@ test("exports a private full source with an edit revision and refuses stale writ
 		'\uFEFF// private-test-value\r\n{\n"language":"zh-CN", "plugins": [], "browser":{"args":[]}, "login":{"check":"./check.ts","input":{"key":"private-test-value //,} /*x*/", "other":null}}, /* edited */ }\n';
 	await Bun.write(path, source);
 	expect(
-		config(["global", "apply", "--config", "apply", "--if-revision", "0"]).data,
+		config(["global", "apply", "apply", "--if-revision", "0"]).data,
 	).toEqual({ revision: 1 });
 	expect(apply(0, "{}").error.code).toBe("STORAGE_CONFLICT");
 	const second = join(directory, "out.jsonc");
@@ -235,14 +232,24 @@ test("session configuration keeps the JSON-only file and standard input contract
 	const source = '{"browser":{"args":[]},"plugins":[]}';
 	const path = join(directory, "session-input.json");
 	await Bun.write(path, source);
-	const options = ["validate", "--config", "-"];
-	const file = config(["validate", "--config", path]);
+	const stdin = ["validate", "-"];
+	const file = config(["validate", path]);
 	expect(file.data.valid).toBe(true);
-	expect(config(options, source).data).toEqual(file.data);
+	expect(config(stdin, source).data).toEqual(file.data);
 	for (const input of ["{} // comment", '{"language":"zh-CN"}'])
-		expect(config(options, input).error.code).toBe("INVALID_CONFIG");
+		expect(config(stdin, input).error.code).toBe("INVALID_CONFIG");
 	expect(storage().settings(root).read()).toBeNull();
 }, 15000);
+
+test("validate expects one file or stdin and rejects the old option", async () => {
+	const validate = createConfigProgram(true).find(
+		(command) => command.name === "config validate",
+	);
+	for (const args of [[], ["one.json", "two.json"], ["--config", "one.json"]])
+		await expect(validate?.execute(args)).rejects.toMatchObject({
+			code: "INVALID_ARGUMENTS",
+		});
+});
 
 test("does not overwrite files, follow symlinks or create managed files through aliases", async () => {
 	const existing = join(directory, "existing");
@@ -275,7 +282,7 @@ test("global export and apply require a unique output and an explicit safe revis
 		(name) => createConfigProgram(true).find((item) => item.name === name),
 	);
 	const output = ["--out", join(directory, "file")];
-	const input = ["--config", "export"];
+	const input = ["export"];
 	for (const args of [
 		[],
 		["--out", "-"],
@@ -291,6 +298,7 @@ test("global export and apply require a unique output and an explicit safe revis
 	for (const args of [
 		input,
 		["--if-revision", "1"],
+		["--config", ...input, "--if-revision", "0"],
 		[...input, "--if-revision", "0", "--global"],
 		[...input, ...input, "--if-revision", "0"],
 		[...input, "--if-revision", "0", "--ifRevision", "1"],
@@ -379,7 +387,8 @@ test("publishes global commands in localized help, JSON discovery and completion
 	setSettings(root, { language: "zh-CN" });
 	const help = run(["help", "config", "global", "apply"]).stdout;
 	expect(help).toContain("替换全部全局配置");
-	expect(help).toContain("--if-revision");
+	expect(help).toContain("config global apply FILE|- --if-revision N");
+	expect(help).not.toContain("--config");
 	const discovery = JSON.parse(run(["--json", "--llms-full"]).stdout);
 	const groups = run(["--boathook-complete", "bash", "config", ""])
 		.stdout.trim()
@@ -397,7 +406,7 @@ test("publishes global commands in localized help, JSON discovery and completion
 		["set", []],
 		["unset", []],
 		["export", ["--out"]],
-		["apply", ["--config", "--if-revision"]],
+		["apply", ["--if-revision"]],
 	] as const) {
 		expect(discovery.data.commands).toContainEqual(
 			expect.objectContaining({
@@ -415,12 +424,10 @@ test("publishes global commands in localized help, JSON discovery and completion
 			"--",
 		]).stdout;
 		for (const flag of flags) expect(suggestions).toContain(flag);
+		expect(suggestions).not.toContain("--config");
 	}
 	expect(
-		run(
-			["config", "global", "apply", "--config", "-", "--if-revision", "1"],
-			"{}",
-		).stdout,
+		run(["config", "global", "apply", "-", "--if-revision", "1"], "{}").stdout,
 	).toContain("修订号为 2");
 	expect(
 		run(["config", "global", "export", "--out", "private.jsonc"]).stdout,

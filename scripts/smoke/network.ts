@@ -424,9 +424,9 @@ export default async ({ page, context, input }) => {
 	const active = await run("session", "status", "qa");
 	for (const args of [
 		["config", "validate"],
-		["session", "restart", "qa"],
+		["session", "restart", "qa", "--config"],
 	]) {
-		const rejected = await command("--json", ...args, "--config", badConfig);
+		const rejected = await command("--json", ...args, badConfig);
 		assert.notEqual(rejected.code, 0);
 		assert.equal(
 			JSON.parse(rejected.stdout).error.code,

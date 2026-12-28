@@ -595,11 +595,11 @@ For a backup or a batch change, export the full document and apply the edited fi
 ```sh
 boathook --json config global export --out ./settings.jsonc
 # Edit settings.jsonc and replace 7 with the revision from the export
-boathook --json config global apply --config ./settings.jsonc --if-revision 7
+boathook --json config global apply ./settings.jsonc --if-revision 7
 ```
 
 - Export preserves the JSONC source and comments. It may contain proxy or plugin credentials. Choose a new file outside the state directory. Keep this private file (`0600`) safe and remove unused copies. An unconfigured store exports `{}` at revision `0`.
-- `apply` validates and replaces the entire document. Use `--config -` for stdin. If another writer saved first, `STORAGE_CONFLICT` means you need to export to a new file, reconcile your edits and use the new revision. For `STORAGE_BUSY`, check the current state before retrying. Receipts omit the contents.
+- `apply` validates and replaces the entire document. Use `-` in place of the file to read from stdin. If another writer saved first, `STORAGE_CONFLICT` means you need to export to a new file, reconcile your edits and use the new revision. For `STORAGE_BUSY`, check the current state before retrying. Receipts omit the contents.
 - The state directory defaults to `~/.boathook`. Set `BOATHOOK_STATE_DIR` to choose another private local directory. A single `boathook.db` contains four tables. `settings` stores global JSONC and a separate cleanup registration. `sessions` stores effective settings, tabs and last activity. `session_runtime` stores launch reservations, process identity, socket paths and private connection tokens. `templates` tracks saved versions and login drafts. Export covers only the global JSONC.
 - Each session checks its own write revision. All sessions share short database writes. If the lock wait expires, the write returns `STORAGE_BUSY`. Check session and configuration state before retrying.
 - The [release installer](#upgrade-an-installation) imports supported JSON installations into SQLite in place. Regular commands use only the current format.
@@ -897,7 +897,7 @@ A session file uses the same nested keys as the global configuration. For exampl
 }
 ```
 
-- **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate --config qa.json` to check the same input first.
+- **With `--config`**, `start` and `restart` replace all session overrides with the strict JSON in the given file or on stdin (`-`). Omitted fields inherit current global values, then built-in defaults. The session keeps its profile and saved tabs. Run `boathook config validate qa.json` to check the same input first.
 - **Without `--config`**, reopening keeps explicit overrides, even if they matched the previous global values. Inherited stop intervals and plugins follow the latest global configuration. Chrome arguments, proxy, entry URL, window mode, login check and command settings retain their startup snapshot, including unset values. On the first reopen after a snapshot field is introduced, it takes the current global value or its built-in default and saves the result for subsequent starts.
 - **Plugins inherit by ID.** Omit `plugins` to inherit the global list. Use `"plugins": []` to opt out of all current and future global plugins. Use `{"id":"headers","enabled":false}` to disable just that plugin. A session entry replaces the entire plugin declaration, including `options`. Enabling, disabling or editing a plugin pins only that ID. When enabling or disabling a plugin restarts a running session, other inherited plugins and the idle interval refresh just as on a normal reopen. Include the full host scope when overriding `headers`.
 
@@ -938,7 +938,8 @@ boathook session start plain --config ./plain.json
 A session’s array replaces the local array. Omit the field to inherit local defaults. All browsers in the session use the saved settings. To reread defaults, use `boathook session restart NAME --config path.json` with the full session JSON, including plugins, and omit `browser.args`.
 
 ```bash
-boathook config validate --config ./plain.json
+boathook config validate ./plain.json
+boathook config validate - < ./plain.json
 printf '%s\n' '{"browser":{"args":["--lang=en-US"]}}' |
   boathook session start custom --config -
 ```

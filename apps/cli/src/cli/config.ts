@@ -195,8 +195,10 @@ export function createConfigProgram(json: boolean) {
 		local("config global apply", {
 			description: t("cli.config.applyGlobal"),
 			usage: t("cli.config.applyUsage"),
+			args: z.object({
+				file: z.string().min(1).describe(t("cli.config.globalInput")),
+			}),
 			options: z.object({
-				config: z.string().min(1).describe(t("cli.config.globalInput")),
 				ifRevision: z
 					.string()
 					.regex(/^\d+$/, { error: () => t("cli.config.invalidRevision") })
@@ -204,8 +206,8 @@ export function createConfigProgram(json: boolean) {
 					.pipe(z.int().nonnegative())
 					.describe(t("cli.config.expectedRevision")),
 			}),
-			async run({ options }) {
-				const source = await readGlobalInput(options.config);
+			async run({ args, options }) {
+				const source = await readGlobalInput(args.file);
 				const revision = applyLocalConfig(source, options.ifRevision);
 				writeResult(
 					"config global apply",
@@ -216,12 +218,13 @@ export function createConfigProgram(json: boolean) {
 		}),
 		local("config validate", {
 			description: t("cli.config.validatingStartJsonAndPluginOptions"),
-			options: z.object({ config: configOption }),
-			async run(c) {
+			usage: t("cli.config.validateUsage"),
+			args: z.object({ file: configOption }),
+			async run({ args }) {
 				try {
 					writeResult(
 						"config validate",
-						await validateStartupConfig(await readConfig(c.options.config)),
+						await validateStartupConfig(await readConfig(args.file)),
 						{ json },
 					);
 				} catch (error) {

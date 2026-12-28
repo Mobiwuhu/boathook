@@ -1722,7 +1722,7 @@ async function checkCommandConfig(url: string): Promise<void> {
 	const input = JSON.stringify(settings);
 	const file = "./session config.json";
 	await writeFile(join(dir, file), input);
-	const validate = ["--json", "config", "validate", "--config"];
+	const validate = ["--json", "config", "validate"];
 	const [fromFile, fromStdin, missing, malformed] = await Promise.all([
 		command([...validate, file], undefined, dir),
 		command([...validate, "-"], input, dir),

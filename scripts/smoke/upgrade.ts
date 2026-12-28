@@ -189,7 +189,6 @@ try {
 				"config",
 				"global",
 				"apply",
-				"--config",
 				"-",
 				"--if-revision",
 				String(initial.revision),
