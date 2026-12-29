@@ -143,7 +143,6 @@ describe.concurrent("integration: timeout", () => {
 				send("video", ["status"]),
 				send("screenshot", ["count"]),
 				send("screenshot", ["list"]),
-				send("a11y", ["headings"], b),
 				send("title", [], b),
 			]);
 			expect(results.map((r) => r.ok || r.code)).toEqual(

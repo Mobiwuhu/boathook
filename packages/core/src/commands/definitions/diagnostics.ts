@@ -1,13 +1,6 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
-import {
-	a11yStandards,
-	auditCoverage,
-	auditHeadings,
-	auditTabOrder,
-	auditTree,
-	handleA11y,
-} from "../a11y/handler.ts";
+import { a11yStandards, handleA11y } from "../a11y/handler.ts";
 import {
 	apiAssertOptions,
 	handleApiAssert,
@@ -39,14 +32,6 @@ import {
 	parsedPageCommand,
 	readPage,
 } from "./definition.ts";
-
-function accessibilityView(description: string, read: typeof auditTree) {
-	return parsedPageCommand({
-		description,
-		behavior: readPage,
-		run: ({ request, page }) => read(page, !!request.json),
-	});
-}
 
 function networkPartCommand(part: NetworkPart, description: string) {
 	return parsedPageCommand({
@@ -215,48 +200,27 @@ export const diagnosticsCommands = {
 	a11y: commandGroup(
 		{
 			description: t("help.diagnostics.inspectPageAccessibility"),
-			usage: t("help.diagnostics.sessionNameA11YAuditCoverage"),
+			usage: t("help.diagnostics.sessionNameA11YAudit"),
 		},
 		{
-			audit: parsedContextCommand({
+			audit: parsedPageCommand({
+				behavior: readPage,
 				description: t("help.diagnostics.runAxeCorePageOrCss"),
 				details:
 					t("help.diagnostics.useSelectorOrRefInTop") +
 					a11yStandards.join(", ") +
-					/* i18n-technical: Machine-readable syntax or value */ ".",
+					/* i18n-technical: Machine-readable syntax or value */ ". " +
+					t("help.diagnostics.a11yCrossOriginNotChecked"),
 				args: z.object({ selector: z.string().trim().min(1).optional() }),
 				options: z.object({
 					standard: z.enum(a11yStandards).optional(),
 					exclude: z.string().trim().min(1).optional(),
 				}),
-				keepsSnapshot: true,
-				run: ({ withPage, input, request }) =>
-					withPage(({ page }) =>
-						handleA11y(page, { ...input.args, ...input.options }, undefined, {
-							json: request.json,
-						}),
-					),
+				run: ({ page, input, request }) =>
+					handleA11y(page, { ...input.args, ...input.options }, undefined, {
+						json: request.json,
+					}),
 			}),
-			coverage: accessibilityView(
-				t("help.diagnostics.measureAccessibilityCoverage"),
-				auditCoverage,
-			),
-			tree: accessibilityView(
-				t("help.diagnostics.readAccessibilityTree"),
-				auditTree,
-			),
-			"tab-order": parsedContextCommand({
-				description: t(
-					"help.diagnostics.checkKeyboardTraversalAndRestoreFocus",
-				),
-				keepsSnapshot: true,
-				run: ({ withPage, request }) =>
-					withPage(({ page }) => auditTabOrder(page, !!request.json)),
-			}),
-			headings: accessibilityView(
-				t("help.diagnostics.checkPageHeadingHierarchy"),
-				auditHeadings,
-			),
 		},
 	),
 	benchmark: parsedContextCommand({

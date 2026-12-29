@@ -1,11 +1,9 @@
 import { t } from "@boathook/i18n";
 import type { JSHandle, Page } from "playwright";
-import { getFullAXTreeViaCDP } from "../../browser/cdp-accessibility.ts";
 import { driverOptions } from "../../browser/driver.ts";
 import { refLocator, resolveRef } from "../../browser/refs.ts";
 import type { Response } from "../../ipc/protocol.ts";
 import { jsonResponse } from "../../ipc/result.ts";
-import { limitContent } from "../text.ts";
 
 export const a11yStandards = [
 	"wcag2a",
@@ -16,11 +14,20 @@ export const a11yStandards = [
 	"best-practice",
 ] as const;
 
+const standardTags: Record<(typeof a11yStandards)[number], string[]> = {
+	wcag2a: ["wcag2a"],
+	wcag2aa: ["wcag2a", "wcag2aa"],
+	wcag21a: ["wcag2a", "wcag21a"],
+	wcag21aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+	wcag22aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
+	"best-practice": ["best-practice"],
+};
+
 const SEVERITY_ORDER = ["critical", "serious", "moderate", "minor"] as const;
 
 type AxeNode = {
 	html: string;
-	target: string[];
+	target: (string | string[])[];
 	failureSummary?: string;
 };
 
@@ -31,42 +38,37 @@ type AxeViolation = {
 	help: string;
 	helpUrl: string;
 	nodes: AxeNode[];
+	error?: { name: string; message: string };
 };
 
 type AxeBuilderFactory = (opts: { page: Page }) => {
+	setLegacyMode: () => unknown;
 	withTags: (tags: string[]) => unknown;
 	include: (selector: string) => unknown;
 	exclude: (selector: string) => unknown;
-	analyze: () => Promise<{ violations: AxeViolation[] }>;
+	analyze: () => Promise<{
+		violations: AxeViolation[];
+		incomplete: AxeViolation[];
+	}>;
 };
 
-export async function auditCoverage(
-	page: Page,
-	json: boolean,
-): Promise<Response> {
-	const { computeA11yCoverage, formatCoverageReport } = await import(
-		"./coverage.ts"
-	);
-	const result = await computeA11yCoverage(page);
-	if (json) return jsonResponse(result);
-	return { ok: true, data: formatCoverageReport(result) };
-}
-
-export async function auditTree(page: Page, json: boolean): Promise<Response> {
-	try {
-		const children = await getFullAXTreeViaCDP(page);
-		if (!json && children.length === 0)
-			return { ok: true, data: t("commands.handler.emptyAccessibilityTree") };
-		const snapshot: A11yNode = { role: "WebArea", children };
-		if (json) return jsonResponse(snapshot, 2);
-		return { ok: true, data: formatA11yTree(snapshot, 0) };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return {
-			ok: false,
-			error: t("commands.handler.failedExportAccessibilityTree", { message }),
-		};
-	}
+function structuredRule(rule: AxeViolation) {
+	return {
+		id: rule.id,
+		impact: rule.impact ?? null,
+		description: rule.description,
+		help: rule.help,
+		helpUrl: rule.helpUrl,
+		nodeCount: rule.nodes.length,
+		nodes: rule.nodes.map((node) => ({
+			target: node.target,
+			html: node.html,
+			failureSummary: node.failureSummary ?? null,
+		})),
+		...(rule.error
+			? { error: { name: rule.error.name, message: rule.error.message } }
+			: {}),
+	};
 }
 
 export async function handleA11y(
@@ -160,9 +162,11 @@ export async function handleA11y(
 		const builder = axeFactory
 			? axeFactory({ page })
 			: new (await import("@axe-core/playwright")).default({ page });
+		// The official legacy mode scans same-origin frames without opening a page.
+		builder.setLegacyMode();
 
 		if (standard) {
-			builder.withTags([standard]);
+			builder.withTags(standardTags[standard]);
 		}
 		if (includeSelector) {
 			builder.include(includeSelector);
@@ -173,19 +177,16 @@ export async function handleA11y(
 
 		const results = await builder.analyze();
 		const violations = results.violations as AxeViolation[];
+		const incomplete = results.incomplete as AxeViolation[];
 
 		if (jsonOutput) {
 			return jsonResponse({
-				violations: violations.map((v) => ({
-					id: v.id,
-					impact: v.impact,
-					description: v.description,
-					help: v.help,
-					helpUrl: v.helpUrl,
-					nodes: v.nodes.length,
-				})),
+				coverage: { crossOriginFrames: "not-checked" },
+				violations: violations.map(structuredRule),
+				incomplete: incomplete.map(structuredRule),
 				summary: {
 					total: violations.length,
+					incomplete: incomplete.length,
 					critical: violations.filter((v) => v.impact === "critical").length,
 					serious: violations.filter((v) => v.impact === "serious").length,
 					moderate: violations.filter((v) => v.impact === "moderate").length,
@@ -194,14 +195,20 @@ export async function handleA11y(
 			});
 		}
 
-		if (violations.length === 0) {
+		if (violations.length === 0 && incomplete.length === 0) {
 			return {
 				ok: true,
-				data: t("commands.handler.noAccessibilityViolationsFound"),
+				data: `${t("commands.handler.noAccessibilityViolationsFound")}\n\n${t("commands.a11y.crossOriginNotChecked")}`,
 			};
 		}
 
-		return { ok: true, data: formatViolations(violations) };
+		const parts = [t("commands.a11y.crossOriginNotChecked")];
+		if (violations.length) parts.push(formatViolations(violations));
+		if (incomplete.length) {
+			parts.push(t("commands.a11y.needsReview", { count: incomplete.length }));
+			parts.push(formatRules(incomplete));
+		}
+		return { ok: true, data: parts.join("\n\n") };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return { ok: false, error: message };
@@ -224,6 +231,11 @@ export async function handleA11y(
 }
 
 function formatViolations(violations: AxeViolation[]): string {
+	const count = violations.length;
+	return `${t(count === 1 ? "commands.a11y.violationOne" : "commands.a11y.violationMany", { count })}\n\n${formatRules(violations)}`;
+}
+
+function formatRules(violations: AxeViolation[]): string {
 	const lines: string[] = [];
 
 	// Group by severity
@@ -236,35 +248,21 @@ function formatViolations(violations: AxeViolation[]): string {
 		grouped.get(impact)?.push(v);
 	}
 
-	// Summary line
-	const total = violations.length;
-	const parts: string[] = [];
-	for (const severity of SEVERITY_ORDER) {
-		const count = grouped.get(severity)?.length ?? 0;
-		if (count > 0) {
-			parts.push(`${count} ${severity}`);
-		}
-	}
-	lines.push(
-		`${total} violation${total === 1 ? "" : "s"} found (${parts.join(", ")})`,
-	);
-	lines.push("");
-
 	// Detail by severity
-	for (const severity of SEVERITY_ORDER) {
+	for (const severity of [...SEVERITY_ORDER, "unknown"] as const) {
 		const group = grouped.get(severity);
 		if (!group || group.length === 0) continue;
 
 		lines.push(`[${severity.toUpperCase()}]`);
 		for (const v of group) {
 			const nodeCount = v.nodes.length;
-			lines.push(
-				`  ${v.id}: ${v.help} (${nodeCount} element${nodeCount === 1 ? "" : "s"})`,
-			);
+			lines.push(`  ${v.id}: ${v.help} (${nodeCount})`);
+			if (v.error) lines.push(`    ${v.error.message}`);
 			// Show first few failing elements
 			const maxNodes = 3;
 			for (const node of v.nodes.slice(0, maxNodes)) {
-				lines.push(`    ${node.target.join(", ")}: ${node.html}`);
+				lines.push(`    ${JSON.stringify(node.target)}: ${node.html}`);
+				if (node.failureSummary) lines.push(`    ${node.failureSummary}`);
 			}
 			if (nodeCount > maxNodes) {
 				lines.push(
@@ -277,237 +275,4 @@ function formatViolations(violations: AxeViolation[]): string {
 	}
 
 	return lines.join("\n").trimEnd();
-}
-
-type A11yNode = {
-	role?: string;
-	name?: string;
-	children?: A11yNode[];
-	focused?: boolean;
-	level?: number;
-};
-
-function formatA11yTree(node: A11yNode, depth: number): string {
-	const lines: string[] = [];
-	const indent = "  ".repeat(depth);
-	const role = node.role ?? "unknown";
-	const name = node.name ? ` "${node.name}"` : "";
-	const focused = node.focused ? " [focused]" : "";
-	const level = node.level ? ` [level=${node.level}]` : "";
-	lines.push(`${indent}${role}${name}${level}${focused}`);
-	if (node.children) {
-		for (const child of node.children) {
-			lines.push(formatA11yTree(child, depth + 1));
-		}
-	}
-	return lines.join("\n");
-}
-
-export async function auditTabOrder(
-	page: Page,
-	json: boolean,
-): Promise<Response> {
-	const focusedElements: {
-		index: number;
-		role: string;
-		name: string;
-		visible: boolean;
-	}[] = [];
-
-	const original = await page.evaluateHandle(() => {
-		let active = document.activeElement;
-		while (active?.shadowRoot?.activeElement)
-			active = active.shadowRoot.activeElement;
-		const state = { active, x: scrollX, y: scrollY };
-		const body = document.body;
-		const previous = body.getAttribute("tabindex");
-		body.tabIndex = -1;
-		body.focus({ preventScroll: true });
-		if (previous === null) body.removeAttribute("tabindex");
-		else body.setAttribute("tabindex", previous);
-		return state;
-	});
-	try {
-		// Get all focusable elements
-		const focusable = await page.evaluate(() => {
-			const els = document.querySelectorAll(
-				'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
-			);
-			return Array.from(els).map((el, i) => ({
-				index: i,
-				tag: el.tagName.toLowerCase(),
-				role: el.getAttribute("role") ?? el.tagName.toLowerCase(),
-				name:
-					el.getAttribute("aria-label") ??
-					(el as HTMLElement).innerText?.trim().slice(0, 40) ??
-					"",
-				hasTabIndex: el.hasAttribute("tabindex"),
-				tabIndex: (el as HTMLElement).tabIndex,
-			}));
-		});
-
-		// Tab through elements (up to 50)
-		const maxTabs = Math.min(focusable.length, 50);
-		for (let i = 0; i < maxTabs; i++) {
-			await page.keyboard.press("Tab");
-			const active = await page.evaluate(() => {
-				const el = document.activeElement;
-				if (!el || el === document.body) return null;
-				const computed = getComputedStyle(el);
-				const hasOutline =
-					computed.outlineStyle !== "none" && computed.outlineWidth !== "0px";
-				const hasBorder = computed.borderStyle !== "none";
-				return {
-					tag: el.tagName.toLowerCase(),
-					role: el.getAttribute("role") ?? el.tagName.toLowerCase(),
-					name:
-						el.getAttribute("aria-label") ??
-						(el as HTMLElement).innerText?.trim().slice(0, 40) ??
-						"",
-					visible: hasOutline || hasBorder,
-				};
-			});
-
-			if (active) {
-				focusedElements.push({
-					index: i + 1,
-					role: active.role,
-					name: active.name,
-					visible: active.visible,
-				});
-			}
-		}
-
-		if (json) {
-			return jsonResponse({
-				tabOrder: focusedElements,
-				totalFocusable: focusable.length,
-				noFocusIndicator: focusedElements.filter((e) => !e.visible).length,
-			});
-		}
-
-		const lines = [
-			t("commands.handler.keyboardTabOrderElements", {
-				length: focusedElements.length,
-			}),
-		];
-		for (const el of focusedElements) {
-			const vis = el.visible
-				? t("commands.handler.visibleFocus")
-				: t("commands.handler.noVisibleFocusIndicator");
-			lines.push(`  ${el.index}. [${el.role}] "${el.name}" — ${vis}`);
-		}
-
-		const noVis = focusedElements.filter((e) => !e.visible).length;
-		const unreachable = focusable.length - focusedElements.length;
-
-		lines.push("");
-		if (noVis > 0) {
-			lines.push(t("commands.handler.warnElementSHaveNoVisible", { noVis }));
-		}
-		if (unreachable > 0) {
-			lines.push(
-				t("commands.handler.warnFocusableElementSNotReached", { unreachable }),
-			);
-		}
-		if (noVis === 0 && unreachable === 0) {
-			lines.push(t("commands.handler.passAllElementsReachableVisibleFocus"));
-		}
-
-		return { ok: true, data: lines.join("\n") };
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return {
-			ok: false,
-			error: t("commands.handler.tabOrderAuditFailed", { message }),
-		};
-	} finally {
-		try {
-			await original.evaluate(({ active, x, y }) => {
-				if (
-					(active instanceof HTMLElement || active instanceof SVGElement) &&
-					active.isConnected
-				)
-					active.focus({ preventScroll: true });
-				if (scrollX !== x || scrollY !== y)
-					scrollTo({ left: x, top: y, behavior: "instant" });
-			});
-		} catch {
-			// A replaced document has its own focus and scroll state.
-		} finally {
-			await original.dispose().catch(() => {});
-		}
-	}
-}
-
-export async function auditHeadings(
-	page: Page,
-	json: boolean,
-): Promise<Response> {
-	const previews = await page.evaluate(() => {
-		const result: { level: number; text: string }[] = [];
-		// querySelectorAll returns elements in document order, which the
-		// heading-skip check below depends on
-		for (const el of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
-			result.push({
-				level: Number.parseInt(el.tagName.slice(1), 10),
-				text: (el as HTMLElement).innerText?.trim().slice(0, 81) ?? "",
-			});
-		}
-		return result;
-	});
-
-	// One extra code unit distinguishes a full preview from a longer heading.
-	const headings = previews.map(({ level, text }) => {
-		const { content, truncated } = limitContent(text, 80);
-		return { level, text: content, truncated };
-	});
-	// Check for issues
-	const h1Count = headings.filter((h) => h.level === 1).length;
-	const issues: (
-		| { code: "MISSING_H1" | "MULTIPLE_H1"; count: number }
-		| { code: "HEADING_LEVEL_SKIPPED"; index: number; from: number; to: number }
-	)[] = [];
-	if (h1Count !== 1)
-		issues.push({
-			code: h1Count === 0 ? "MISSING_H1" : "MULTIPLE_H1",
-			count: h1Count,
-		});
-	for (const [index, heading] of headings.entries()) {
-		const previous = headings[index - 1];
-		if (previous && heading.level > previous.level + 1)
-			issues.push({
-				code: "HEADING_LEVEL_SKIPPED",
-				index,
-				from: previous.level,
-				to: heading.level,
-			});
-	}
-	if (json) return jsonResponse({ headings, issues });
-
-	const lines = [t("commands.handler.headingHierarchy")];
-	for (const h of headings) {
-		const indent = "  ".repeat(h.level);
-		lines.push(`${indent}H${h.level}: ${h.text}`);
-	}
-	lines.push("");
-	if (issues.length > 0) {
-		for (const issue of issues) {
-			const message =
-				issue.code === "HEADING_LEVEL_SKIPPED"
-					? t("commands.handler.headingSkipHHAt", {
-							level: issue.from,
-							level2: issue.to,
-							text: limitContent(headings[issue.index]?.text ?? "", 30).content,
-						})
-					: issue.code === "MISSING_H1"
-						? t("commands.handler.missingH1")
-						: t("commands.handler.multipleH1", { count: issue.count });
-			lines.push(`[WARN] ${message}`);
-		}
-	} else {
-		lines.push(t("commands.handler.passHeadingHierarchyCorrect"));
-	}
-
-	return { ok: true, data: lines.join("\n") };
 }

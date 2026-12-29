@@ -88,7 +88,7 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, changes to the tab list or selection, and shared configuration updates reserve the session.
 
-`a11y headings`, `a11y coverage`, `a11y tree` and `seo` without a URL run on the selected tab. Keyboard traversal and `seo URL` still reserve the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
+`a11y audit` and `seo` without a URL run on the selected tab. `seo URL` reserves the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
 
 ### Control background tabs
 
@@ -756,10 +756,12 @@ The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSO
 
 ```bash
 boathook --session qa a11y audit main --standard wcag2aa
-boathook --session qa a11y headings
+boathook --json --session qa --tab checkout a11y audit
 boathook --session qa screenshot take
 boathook --session qa screenshot list
 ```
+
+The audit runs axe-core on the selected tab and same-origin iframes. Cross-origin iframes and other tabs are not checked. JSON reports `coverage.crossOriginFrames` as `not-checked`, and text output includes the same limitation. WCAG standards include the lower conformance levels of that version. JSON returns `violations` and `incomplete` separately, with rule details, affected `nodes`, selectors in `target`, HTML and explanations; `summary.incomplete` counts rules requiring manual review. Text output also marks those rules for review. These are automated checks, not proof of WCAG conformance or keyboard usability.
 
 ### Copy, paste, and upload files
 
@@ -844,7 +846,7 @@ When updating scripts from v9.5.0, check the following fields.
 - Read `title`, `url`, `html` and `text` from the matching keys in `data`. Both HTML modes use `data.html`. HTML and rendered text, including the `find` text action, set `data.truncated` when the content exceeds 50,000 UTF-16 code units. A cut never splits a surrogate pair. Scripts and plugins can return their own values.
 - On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.failCount` for `vrt check`. For `assert`, read `passed`, `expected` and `actual`. A mismatch has `error.details.reason = "MISMATCH"`. If the read failed, `actual` is `null` and the reason identifies the error. Page text checks report the search string in `text` and compare booleans. Element text checks compare all the text and only truncate the reported `actual`.
 - For `api-assert`, read `kind`, `passed`, `expected` and `actual` in `data.assertions[]`. `error.details.failedAssertions` lists zero-based indexes. Timing uses milliseconds and size uses bytes. A missing header gives `null`, an empty one gives `""`. Body substring tests compare booleans. An unreadable body gives `actual: null` and `reason: "BODY_UNAVAILABLE"`. Schema checks include up to three issues with codes and path segments, plus `issueCount` and `truncated` for a parsed body.
-- Use `seo` check IDs (`category` and `name`), `a11y headings` issue codes and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. Heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
+- Use `seo` check IDs (`category` and `name`), `a11y audit` rule IDs and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. SEO heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
 
 Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
 
