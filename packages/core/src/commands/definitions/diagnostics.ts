@@ -1,13 +1,6 @@
 import { t } from "@boathook/i18n";
 import { z } from "zod";
-import {
-	a11yStandards,
-	auditCoverage,
-	auditHeadings,
-	auditTabOrder,
-	auditTree,
-	handleA11y,
-} from "../a11y/handler.ts";
+import { a11yStandards, handleA11y } from "../a11y/handler.ts";
 import {
 	apiAssertOptions,
 	handleApiAssert,
@@ -39,14 +32,6 @@ import {
 	parsedPageCommand,
 	readPage,
 } from "./definition.ts";
-
-function accessibilityView(description: string, read: typeof auditTree) {
-	return parsedPageCommand({
-		description,
-		behavior: readPage,
-		run: ({ request, page }) => read(page, !!request.json),
-	});
-}
 
 function networkPartCommand(part: NetworkPart, description: string) {
 	return parsedPageCommand({
@@ -215,7 +200,7 @@ export const diagnosticsCommands = {
 	a11y: commandGroup(
 		{
 			description: t("help.diagnostics.inspectPageAccessibility"),
-			usage: t("help.diagnostics.sessionNameA11YAuditCoverage"),
+			usage: t("help.diagnostics.sessionNameA11YAudit"),
 		},
 		{
 			audit: parsedContextCommand({
@@ -237,26 +222,6 @@ export const diagnosticsCommands = {
 						}),
 					),
 			}),
-			coverage: accessibilityView(
-				t("help.diagnostics.measureAccessibilityCoverage"),
-				auditCoverage,
-			),
-			tree: accessibilityView(
-				t("help.diagnostics.readAccessibilityTree"),
-				auditTree,
-			),
-			"tab-order": parsedContextCommand({
-				description: t(
-					"help.diagnostics.checkKeyboardTraversalAndRestoreFocus",
-				),
-				keepsSnapshot: true,
-				run: ({ withPage, request }) =>
-					withPage(({ page }) => auditTabOrder(page, !!request.json)),
-			}),
-			headings: accessibilityView(
-				t("help.diagnostics.checkPageHeadingHierarchy"),
-				auditHeadings,
-			),
 		},
 	),
 	benchmark: parsedContextCommand({

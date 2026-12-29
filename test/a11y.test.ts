@@ -1,10 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
+import { withLanguage } from "@boathook/i18n";
 import {
 	type AccessibilityNode,
 	clearRefs,
 	markStale,
 } from "../packages/core/src/browser/refs.ts";
 import { handleA11y } from "../packages/core/src/commands/a11y/handler.ts";
+import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
 import { assignRefs } from "./support/refs.ts";
 
 function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
@@ -12,12 +14,15 @@ function makeTree(...children: AccessibilityNode[]): AccessibilityNode {
 }
 
 // AxeBuilder mock factory
-function createMockAxeBuilder(violations: unknown[] = []) {
+function createMockAxeBuilder(
+	violations: unknown[] = [],
+	incomplete: unknown[] = [],
+) {
 	const instance = {
 		withTags: mock((_tags: string[]) => instance),
 		include: mock((_selector: string) => instance),
 		exclude: mock((_selector: string) => instance),
-		analyze: mock(() => Promise.resolve({ violations })),
+		analyze: mock(() => Promise.resolve({ violations, incomplete })),
 	};
 	return {
 		instance,
@@ -91,13 +96,17 @@ describe("handleA11y", () => {
 		}
 	});
 
-	test("passes --standard wcag21aa", async () => {
-		const axe = createMockAxeBuilder([]);
-		const page = {} as never;
-
-		await handleA11y(page, { standard: "wcag21aa" }, axe.constructor);
-
-		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag21aa"]);
+	test.each([
+		["wcag2a", ["wcag2a"]],
+		["wcag2aa", ["wcag2a", "wcag2aa"]],
+		["wcag21a", ["wcag2a", "wcag21a"]],
+		["wcag21aa", ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]],
+		["wcag22aa", ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]],
+		["best-practice", ["best-practice"]],
+	] as const)("standard %s includes the applicable lower levels", async (standard, tags) => {
+		const axe = createMockAxeBuilder();
+		await handleA11y({} as never, { standard }, axe.constructor);
+		expect(axe.instance.withTags).toHaveBeenCalledWith(tags);
 	});
 
 	test("returns JSON when json option is true", async () => {
@@ -114,8 +123,72 @@ describe("handleA11y", () => {
 			const parsed = result.data;
 			expect(parsed.violations).toHaveLength(1);
 			expect(parsed.violations[0].id).toBe("color-contrast");
+			expect(parsed.violations[0]).toMatchObject({
+				nodeCount: 1,
+				nodes: [
+					{
+						target: ["p"],
+						html: '<p style="color: #aaa">Low contrast</p>',
+						failureSummary:
+							"Fix the following: Element has insufficient colour contrast",
+					},
+				],
+			});
+			expect(parsed.incomplete).toEqual([]);
 			expect(parsed.summary.total).toBe(1);
 		}
+	});
+
+	test("returns manual review separately with structured cross-frame targets", async () => {
+		const pending = sampleViolation({
+			nodes: [
+				{
+					target: ["iframe", ["host", "button"]],
+					html: "<button>?</button>",
+					failureSummary: "Check manually",
+				},
+			],
+		});
+		const axe = createMockAxeBuilder([], [pending]);
+		const json = await handleA11y({} as never, {}, axe.constructor, {
+			json: true,
+		});
+		expect(json).toMatchObject({
+			ok: true,
+			data: {
+				violations: [],
+				summary: { total: 0, incomplete: 1 },
+				incomplete: [
+					{
+						id: "color-contrast",
+						nodeCount: 1,
+						nodes: [
+							{
+								target: ["iframe", ["host", "button"]],
+								failureSummary: "Check manually",
+							},
+						],
+					},
+				],
+			},
+		});
+		for (const [language, message] of [
+			["en", "manual review"],
+			["zh-CN", "人工检查"],
+		] as const) {
+			const text = await withLanguage(language, () =>
+				handleA11y({} as never, {}, axe.constructor),
+			);
+			expect(text.ok && text.data).toContain(message);
+			expect(text.ok && text.data).toContain("Check manually");
+		}
+	});
+
+	test("a11y audit is the only a11y action and reserves the session for axe scratch page", () => {
+		expect(Object.keys(diagnosticsCommands.a11y.actions)).toEqual(["audit"]);
+		expect(diagnosticsCommands.a11y.actions.audit).toMatchObject({
+			scope: "session",
+		});
 	});
 
 	test("returns JSON with no violations", async () => {
@@ -240,7 +313,7 @@ describe("handleA11y", () => {
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
-			expect(result.data).toContain("2 elements");
+			expect(result.data).toContain("(2)");
 		}
 	});
 
@@ -255,7 +328,7 @@ describe("handleA11y", () => {
 			{ json: true },
 		);
 
-		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag2aa"]);
+		expect(axe.instance.withTags).toHaveBeenCalledWith(["wcag2a", "wcag2aa"]);
 		expect(axe.instance.include).toHaveBeenCalledWith(".main");
 		expect(axe.instance.exclude).toHaveBeenCalledWith(".ad");
 		expect(result.ok).toBe(true);

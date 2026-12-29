@@ -88,7 +88,7 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页增删或切换、共享配置变更会独占会话。
 
-`a11y headings`、`a11y coverage`、`a11y tree` 和不带 URL 的 `seo` 只占用目标标签页。键盘焦点遍历和 `seo URL` 仍独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
+不带 URL 的 `seo` 只占用目标标签页。`a11y audit` 扫描所选标签页，但 axe-core 需要临时页面，因此扫描期间独占会话；`seo URL` 也独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
 
 ### 控制后台标签页
 
@@ -756,10 +756,12 @@ boathook --session qa goto https://docs.github.com && \
 
 ```bash
 boathook --session qa a11y audit main --standard wcag2aa
-boathook --session qa a11y headings
+boathook --json --session qa --tab checkout a11y audit
 boathook --session qa screenshot take
 boathook --session qa screenshot list
 ```
+
+审计使用 axe-core 检查目标标签页，不会检查其他标签页。WCAG 标准包含对应版本的较低级别。JSON 分别返回 `violations` 和 `incomplete`，包括规则详情、受影响的 `nodes`、`target` 选择器、HTML 和说明；`summary.incomplete` 是需要人工检查的规则数。文本也会标明需人工检查的规则。自动检查不能证明完全符合 WCAG 或键盘操作可用。
 
 ### 复制、粘贴与上传文件
 
@@ -844,7 +846,7 @@ boathook --json --session qa click '#save'
 - `title`、`url`、`html` 和 `text` 读取 `data` 里的同名字段。两种 HTML 模式都用 `data.html`。HTML 和渲染文字（含 `find` 的 `text` 动作）超过 50,000 个 UTF-16 码元时，`data.truncated` 为 `true`。截断时保留完整代理对。脚本和插件可自行定义返回值。
 - 遇到 `ok: false` 时，按 `error.code` 和进程退出码处理。断言失败时还可以读取 `data`。`vrt check` 读取 `data.failCount`。`assert` 读取 `passed`、`expected` 和 `actual`。值不匹配时 `error.details.reason` 为 `MISMATCH`。读取失败时 `actual` 为 `null`，原因由 `reason` 标明。页面文字断言用 `text` 保留查找内容，比较结果为布尔值。元素文字断言比较完整文本，只截断回执里的 `actual`。
 - `api-assert` 读取 `data.assertions[]` 中的 `kind`、`passed`、`expected` 和 `actual`。`error.details.failedAssertions` 列出从 0 开始的失败项下标。耗时用毫秒，大小用字节。响应头缺失返回 `null`，空值返回 `""`。正文包含检查比较布尔值，读不到正文时返回 `actual: null` 和 `reason: "BODY_UNAVAILABLE"`。成功解析正文后，Schema 检查最多列出三条问题的代码和分段路径，用 `issueCount` 表示问题总数、`truncated` 表示是否截断。
-- 中英文共用 `seo` 的检查标识 `category` 和 `name`、`a11y headings` 的问题代码，以及 `benchmark` 的目标字段 `metric`、`operator`、`thresholdMs` 和 `exclude`。标题预览用 `truncated` 标明是否截断。模板草稿的 `draft.resume` 保留可执行的命令语法。若 `template save` 保存成功但清理失败，`data.warnings[]` 会列出 `loginSession` 和 `LOGIN_CLEANUP_FAILED`，可先检查对应会话。
+- 中英文共用 `seo` 的检查标识 `category` 和 `name`、`a11y audit` 的规则 ID，以及 `benchmark` 的目标字段 `metric`、`operator`、`thresholdMs` 和 `exclude`。SEO 标题预览用 `truncated` 标明是否截断。模板草稿的 `draft.resume` 保留可执行的命令语法。若 `template save` 保存成功但清理失败，`data.warnings[]` 会列出 `loginSession` 和 `LOGIN_CLEANUP_FAILED`，可先检查对应会话。
 
 本机、浏览器和插件命令共用一套选项写法。长选项可用帮助中的 `--http-only` 或对应字段名 `--httpOnly`。布尔选项支持 `--interactive`、`--interactive=true`、`--interactive=false` 和 `--no-interactive`。命令显式声明的 `--no-` 开头的选项优先。只有列表选项可重复传入，混用别名也算重复。命令支持 `--` 时，分隔符之后的内容按原文传入。
 
