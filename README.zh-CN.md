@@ -12,7 +12,7 @@
 
 ## 快速上手
 
-在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing 和 FFmpeg。CLI 内置插件包管理器。
+在 Linux x86-64 或 macOS（Apple Silicon 或 Intel）上安装[最新稳定版](https://github.com/Mobiwuhu/boathook/releases/latest)。安装器会下载 Chrome for Testing，发行包自带 FFmpeg。CLI 内置插件包管理器。
 
 ```bash
 bash -o pipefail -c '
@@ -329,7 +329,7 @@ boathook --session qa viewport set 640 480 2
 
 用 `video start --cursor` 显示白色鼠标指针和蓝色点击波纹。录制中的标签页会添加临时浮层，录像和期间的截图都能看到指针。浮层不拦截点击，不进入可访问性快照，停录时自动移除。录制 WebM 无需安装系统 FFmpeg，开启光标也一样。
 
-导出 MP4 需要支持 libx264 的 `ffmpeg`。请在启动会话前将它加入 PATH，或用 `BOATHOOK_FFMPEG` 指定可执行文件。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
+发行包自带支持 libx264 的 FFmpeg，可直接导出 MP4，同一程序也用于录制 WebM。需要换用其他编码器时，在启动会话前用 `BOATHOOK_FFMPEG` 指定。源码运行时使用 PATH 中的 `ffmpeg`。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
 
 用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。主页面的标注使用快照中取整到 CSS 像素的矩形。帧内元素由驱动返回相对主页面的矩形。图片像素尺寸随设备像素比变化。
 
@@ -1084,3 +1084,4 @@ bun x --bun likec4@1.61.1 start .
 ## 许可证
 
 boathook 采用 [MIT 许可证](LICENSE)。
+随包提供的 FFmpeg 是独立程序，按 GPL-2.0-or-later 分发。发行包的 `licenses/ffmpeg-source/` 包含许可证、对应源码和构建脚本。

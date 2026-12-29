@@ -1,6 +1,8 @@
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import { BlobSource, Input, MP4, WEBM } from "mediabunny";
+import { releaseDirectory } from "../runtime/executables.ts";
 import { writeArtifactFile } from "./store.ts";
 
 type Size = { width: number; height: number };
@@ -10,7 +12,11 @@ export function videoContentType(path: string) {
 }
 
 export function resolveFfmpeg() {
-	const name = process.env.BOATHOOK_FFMPEG?.trim() ?? "ffmpeg";
+	const override = process.env.BOATHOOK_FFMPEG?.trim();
+	if (override !== undefined) return override ? Bun.which(override) : null;
+	const release = releaseDirectory();
+	const bundled = release && join(release, "bin", "ffmpeg");
+	const name = bundled && existsSync(bundled) ? bundled : "ffmpeg";
 	return name ? Bun.which(name) : null;
 }
 

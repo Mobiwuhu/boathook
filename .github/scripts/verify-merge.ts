@@ -62,6 +62,12 @@ const ciJobs = [
 					? [
 							"Check repository",
 							"Run unit and fuzz tests",
+							...(job !== "linux-arm"
+								? [
+										"Prepare FFmpeg build tools",
+										"Build and test installed release",
+									]
+								: []),
 							...(job === "linux" ? ["Preview release bump"] : []),
 						]
 					: []),

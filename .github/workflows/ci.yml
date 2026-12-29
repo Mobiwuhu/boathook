@@ -113,6 +113,25 @@ jobs:
         if: startsWith(matrix.suites, 'lifecycle ')
         run: bun run test:network
 
+      - name: Prepare FFmpeg build tools
+        if: github.job != 'linux-arm' && startsWith(matrix.suites, 'plugins ')
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y nasm pkg-config
+          else
+            brew list --versions nasm >/dev/null || brew install nasm
+            brew list --versions pkgconf >/dev/null || brew install pkgconf
+          fi
+
+      - name: Build and test installed release
+        if: github.job != 'linux-arm' && startsWith(matrix.suites, 'plugins ')
+        shell: bash
+        run: |
+          bun run release
+          bun run test:release dist/boathook-*.tar.gz
+
   linux-arm:
     needs: source
     if: *full

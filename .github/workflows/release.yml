@@ -139,6 +139,16 @@ jobs:
           fi
       - run: bun install --frozen-lockfile
       - run: bun run check
+      - name: Prepare FFmpeg build tools
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y nasm pkg-config
+          else
+            brew list --versions nasm >/dev/null || brew install nasm
+            brew list --versions pkgconf >/dev/null || brew install pkgconf
+          fi
       - name: Build release archives
         env:
           WITH_PLUGINS: ${{ inputs.with_plugins }}

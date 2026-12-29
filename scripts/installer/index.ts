@@ -330,7 +330,7 @@ type PackageManifest = {
 	bun: string;
 	chrome: { version: string; url: string; sha256: string; directory: string };
 	ffmpeg: {
-		url: string;
+		version: string;
 		sha256: string;
 		directory: string;
 		executable: string;
@@ -355,7 +355,7 @@ async function printManifest(noPlugins: string) {
 			chrome.directory,
 			bun,
 			plugins.map(({ id }) => id).join(", ") || noPlugins,
-			ffmpeg.url,
+			ffmpeg.version,
 			ffmpeg.sha256,
 			ffmpeg.directory,
 			ffmpeg.executable,
