@@ -88,7 +88,7 @@ boathook --session qa title
 
 同一会话中的标签页共用登录态和插件。不同标签页上的命令可以并行，同页的下一条命令会等上一条收尾。脚本、标签页增删或切换、共享配置变更会独占会话。
 
-不带 URL 的 `seo` 只占用目标标签页。`a11y audit` 扫描所选标签页，但 axe-core 需要临时页面，因此扫描期间独占会话；`seo URL` 也独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
+`a11y audit` 和不带 URL 的 `seo` 只占用目标标签页。`seo URL` 独占会话。`video status` 读取最近确认的录制状态。截图、跟踪、视频和 VRT 清单读取查询时可见的文件。这些状态和清单查询无需进入浏览器队列。
 
 ### 控制后台标签页
 
@@ -761,7 +761,7 @@ boathook --session qa screenshot take
 boathook --session qa screenshot list
 ```
 
-审计使用 axe-core 检查目标标签页，不会检查其他标签页。WCAG 标准包含对应版本的较低级别。JSON 分别返回 `violations` 和 `incomplete`，包括规则详情、受影响的 `nodes`、`target` 选择器、HTML 和说明；`summary.incomplete` 是需要人工检查的规则数。文本也会标明需人工检查的规则。自动检查不能证明完全符合 WCAG 或键盘操作可用。
+审计使用 axe-core 检查目标标签页和同源 iframe，不检查跨域 iframe 或其他标签页。JSON 中 `coverage.crossOriginFrames` 为 `not-checked`，文本也会提示这一限制。WCAG 标准包含对应版本的较低级别。JSON 分别返回 `violations` 和 `incomplete`，包括规则详情、受影响的 `nodes`、`target` 选择器、HTML 和说明；`summary.incomplete` 是需要人工检查的规则数。文本也会标明需人工检查的规则。自动检查不能证明完全符合 WCAG 或键盘操作可用。
 
 ### 复制、粘贴与上传文件
 

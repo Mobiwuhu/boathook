@@ -88,7 +88,7 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, changes to the tab list or selection, and shared configuration updates reserve the session.
 
-`seo` without a URL runs on the selected tab. `a11y audit` scans the selected tab but reserves the session while axe-core uses a temporary page; `seo URL` also reserves the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
+`a11y audit` and `seo` without a URL run on the selected tab. `seo URL` reserves the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
 
 ### Control background tabs
 
@@ -761,7 +761,7 @@ boathook --session qa screenshot take
 boathook --session qa screenshot list
 ```
 
-The audit runs axe-core on the selected tab; it does not check other tabs. WCAG standards include the lower conformance levels of that version. JSON returns `violations` and `incomplete` separately, with rule details, affected `nodes`, selectors in `target`, HTML and explanations; `summary.incomplete` counts rules requiring manual review. Text output also marks those rules for review. These are automated checks, not proof of WCAG conformance or keyboard usability.
+The audit runs axe-core on the selected tab and same-origin iframes. Cross-origin iframes and other tabs are not checked. JSON reports `coverage.crossOriginFrames` as `not-checked`, and text output includes the same limitation. WCAG standards include the lower conformance levels of that version. JSON returns `violations` and `incomplete` separately, with rule details, affected `nodes`, selectors in `target`, HTML and explanations; `summary.incomplete` counts rules requiring manual review. Text output also marks those rules for review. These are automated checks, not proof of WCAG conformance or keyboard usability.
 
 ### Copy, paste, and upload files
 

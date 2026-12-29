@@ -19,6 +19,7 @@ function createMockAxeBuilder(
 	incomplete: unknown[] = [],
 ) {
 	const instance = {
+		setLegacyMode: mock(() => instance),
 		withTags: mock((_tags: string[]) => instance),
 		include: mock((_selector: string) => instance),
 		exclude: mock((_selector: string) => instance),
@@ -71,6 +72,7 @@ describe("handleA11y", () => {
 		const page = {} as never;
 
 		const result = await handleA11y(page, {}, axe.constructor);
+		expect(axe.instance.setLegacyMode).toHaveBeenCalledTimes(1);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -93,7 +95,25 @@ describe("handleA11y", () => {
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.data).toContain("No accessibility violations");
+			expect(result.data).toContain("Cross-origin iframes are not checked");
 		}
+	});
+
+	test.each([
+		["en", "Cross-origin iframes are not checked"],
+		["zh-CN", "不检查跨域 iframe"],
+	] as const)("reports scan coverage in %s", async (language, warning) => {
+		const axe = createMockAxeBuilder();
+		const text = await withLanguage(language, () =>
+			handleA11y({} as never, {}, axe.constructor),
+		);
+		expect(text.ok && text.data).toContain(warning);
+		const json = await withLanguage(language, () =>
+			handleA11y({} as never, {}, axe.constructor, { json: true }),
+		);
+		expect(json.ok && json.data.coverage).toEqual({
+			crossOriginFrames: "not-checked",
+		});
 	});
 
 	test.each([
@@ -156,6 +176,7 @@ describe("handleA11y", () => {
 		expect(json).toMatchObject({
 			ok: true,
 			data: {
+				coverage: { crossOriginFrames: "not-checked" },
 				violations: [],
 				summary: { total: 0, incomplete: 1 },
 				incomplete: [
@@ -184,10 +205,11 @@ describe("handleA11y", () => {
 		}
 	});
 
-	test("a11y audit is the only a11y action and reserves the session for axe scratch page", () => {
+	test("a11y audit is the only a11y action and runs on the selected tab", () => {
 		expect(Object.keys(diagnosticsCommands.a11y.actions)).toEqual(["audit"]);
 		expect(diagnosticsCommands.a11y.actions.audit).toMatchObject({
-			scope: "session",
+			scope: "page",
+			behavior: { effect: "read" },
 		});
 	});
 

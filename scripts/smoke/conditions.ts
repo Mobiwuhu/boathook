@@ -13,6 +13,16 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			);
 		},
 	});
+	const crossSite = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch() {
+			return new Response(
+				'<!doctype html><html lang="en"><title>Cross</title><main><h1>Cross</h1><button id="cross-frame-button"></button></main></html>',
+				{ headers: { "Content-Type": "text/html" } },
+			);
+		},
+	});
 	const page = new URL("/fixture", site.url).href;
 	const scope = ["--json", "--session", name];
 	const data = async (...args: string[]) =>
@@ -136,6 +146,7 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			),
 		);
 		assert.equal(audit.summary.incomplete, audit.incomplete.length);
+		assert.deepEqual(audit.coverage, { crossOriginFrames: "not-checked" });
 		assert.match(
 			await run("--session", name, "a11y", "audit"),
 			/manual review/i,
@@ -160,6 +171,26 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			["assert", "visible", "h1", "extra"],
 		])
 			assert.equal((await command([...scope, ...args])).code, 2);
+		await data(
+			"eval",
+			`(async () => {
+			const same = document.createElement("iframe");
+			same.title = "Same origin";
+			same.srcdoc = '<!doctype html><html lang="en"><title>Same</title><main><h1>Same</h1><button id="same-frame-button"></button></main></html>';
+			const cross = document.createElement("iframe");
+			cross.title = "Cross origin";
+			cross.src = ${JSON.stringify(crossSite.url.href)};
+			await Promise.all([same, cross].map(frame => new Promise(resolve => {frame.onload = resolve; document.body.append(frame)})));
+			return true;
+		})()`,
+		);
+		const framesAudit = await data("a11y", "audit", "--standard", "wcag2aa");
+		const targets = JSON.stringify(framesAudit.violations);
+		assert(targets.includes("same-frame-button"));
+		assert(!targets.includes("cross-frame-button"));
+		assert.deepEqual(framesAudit.coverage, {
+			crossOriginFrames: "not-checked",
+		});
 		const [first] = await data("tab", "list");
 		await run("--session", name, "tab", "new", page);
 		const [, second] = await data("tab", "list");
@@ -182,6 +213,7 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			"PASS: eight assertion conditions and tab-scoped accessibility audit expose violations and manual review",
 		);
 	} finally {
+		crossSite.stop(true);
 		site.stop(true);
 		await run("session", "stop", name);
 		await run("session", "remove", name, "--yes");

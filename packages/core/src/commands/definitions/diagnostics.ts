@@ -203,24 +203,23 @@ export const diagnosticsCommands = {
 			usage: t("help.diagnostics.sessionNameA11YAudit"),
 		},
 		{
-			audit: parsedContextCommand({
+			audit: parsedPageCommand({
+				behavior: readPage,
 				description: t("help.diagnostics.runAxeCorePageOrCss"),
 				details:
 					t("help.diagnostics.useSelectorOrRefInTop") +
 					a11yStandards.join(", ") +
-					/* i18n-technical: Machine-readable syntax or value */ ".",
+					/* i18n-technical: Machine-readable syntax or value */ ". " +
+					t("help.diagnostics.a11yCrossOriginNotChecked"),
 				args: z.object({ selector: z.string().trim().min(1).optional() }),
 				options: z.object({
 					standard: z.enum(a11yStandards).optional(),
 					exclude: z.string().trim().min(1).optional(),
 				}),
-				keepsSnapshot: true,
-				run: ({ withPage, input, request }) =>
-					withPage(({ page }) =>
-						handleA11y(page, { ...input.args, ...input.options }, undefined, {
-							json: request.json,
-						}),
-					),
+				run: ({ page, input, request }) =>
+					handleA11y(page, { ...input.args, ...input.options }, undefined, {
+						json: request.json,
+					}),
 			}),
 		},
 	),

@@ -2637,6 +2637,7 @@ async function checkCommandRecovery(fixtureUrl: string) {
 		const other = ["--json", ...scope, "--tab", "stuck", "--timeout", "5000"];
 		await Promise.all(
 			[
+				["a11y", "audit"],
 				["seo", "--score"],
 				["video", "status"],
 				["screenshot", "list"],

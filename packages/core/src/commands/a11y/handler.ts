@@ -42,6 +42,7 @@ type AxeViolation = {
 };
 
 type AxeBuilderFactory = (opts: { page: Page }) => {
+	setLegacyMode: () => unknown;
 	withTags: (tags: string[]) => unknown;
 	include: (selector: string) => unknown;
 	exclude: (selector: string) => unknown;
@@ -161,6 +162,8 @@ export async function handleA11y(
 		const builder = axeFactory
 			? axeFactory({ page })
 			: new (await import("@axe-core/playwright")).default({ page });
+		// The official legacy mode scans same-origin frames without opening a page.
+		builder.setLegacyMode();
 
 		if (standard) {
 			builder.withTags(standardTags[standard]);
@@ -178,6 +181,7 @@ export async function handleA11y(
 
 		if (jsonOutput) {
 			return jsonResponse({
+				coverage: { crossOriginFrames: "not-checked" },
 				violations: violations.map(structuredRule),
 				incomplete: incomplete.map(structuredRule),
 				summary: {
@@ -194,11 +198,11 @@ export async function handleA11y(
 		if (violations.length === 0 && incomplete.length === 0) {
 			return {
 				ok: true,
-				data: t("commands.handler.noAccessibilityViolationsFound"),
+				data: `${t("commands.handler.noAccessibilityViolationsFound")}\n\n${t("commands.a11y.crossOriginNotChecked")}`,
 			};
 		}
 
-		const parts = [];
+		const parts = [t("commands.a11y.crossOriginNotChecked")];
 		if (violations.length) parts.push(formatViolations(violations));
 		if (incomplete.length) {
 			parts.push(t("commands.a11y.needsReview", { count: incomplete.length }));
