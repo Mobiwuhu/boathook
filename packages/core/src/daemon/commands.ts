@@ -106,14 +106,15 @@ export function createSessionCommands(
 	const trace = createTraceRecorder({
 		retention: config?.artifacts?.retention?.traces,
 	});
-	const videos = createVideoState({
-		retention: config?.artifacts?.retention?.videos,
-	});
 	const browser = new BrowserOperations(context, {
 		adoptPage: (page): Promise<void> => tabs.adopt(page),
 		newScratchPage: (): Promise<Page> => tabs.newScratchPage(),
 		closePage: (page, closeOptions): Promise<void> =>
 			tabs.closePage(page, closeOptions),
+	});
+	const videos = createVideoState({
+		retention: config?.artifacts?.retention?.videos,
+		lifecycle: (run) => browser.lifecycle(context, run),
 	});
 	const environment = new BrowserEnvironment(deps.stealth);
 	const holds = new InputHolds(

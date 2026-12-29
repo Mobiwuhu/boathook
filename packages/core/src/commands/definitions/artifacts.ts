@@ -235,7 +235,7 @@ export const artifactsCommands = {
 	),
 	video: commandGroup(
 		{
-			description: t("help.artifacts.recordTabAsWebmAndManage"),
+			description: t("help.artifacts.recordTabAndManageVideos"),
 			usage: videoUsage,
 		},
 		{
@@ -257,33 +257,27 @@ export const artifactsCommands = {
 						options.fps === undefined ? undefined : parseVideoFps(options.fps);
 					if (options.fps !== undefined && !fps)
 						throw new Error(t("help.artifacts.invalidFpsExpectedIntegerRange"));
-					const startOptions =
-						fps !== undefined || options.cursor
-							? { fps, cursor: options.cursor }
-							: undefined;
 					return {
 						run: ({ withPage, videoState, trace, request }) =>
-							withPage(({ page, withPageLifetime }) =>
+							withPage(({ page, signal }) =>
 								startVideo(
 									videoState,
 									page,
 									size,
 									trace.capturesScreens,
 									request.json,
-									startOptions
-										? { ...startOptions, withPageLifetime }
-										: undefined,
+									{ fps, cursor: options.cursor, signal },
 								),
 							),
 					};
 				},
 			}),
 			stop: parsedContextCommand({
-				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
+				description: t("help.artifacts.stopRecordingAndSaveVideo"),
 				defaultTimeoutMs: 60_000,
 				options: z.object({ out: callerPath().min(1).optional() }),
-				run: ({ input, videoState, request }) =>
-					stopVideo(videoState, input.options.out, request.json),
+				run: ({ input, videoState, request, signal }) =>
+					stopVideo(videoState, input.options.out, request.json, signal),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),
