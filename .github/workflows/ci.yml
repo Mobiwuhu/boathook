@@ -130,6 +130,7 @@ jobs:
         shell: bash
         run: |
           bun run release
+          bun scripts/smoke/ffmpeg-source.ts dist/ffmpeg-source-*.tar.gz
           bun run test:release dist/boathook-*.tar.gz
 
   linux-arm:

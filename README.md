@@ -1084,4 +1084,4 @@ After CI passes on `main`, the [release workflow](.github/workflows/release.yml)
 ## License
 
 boathook is distributed under the [MIT License](LICENSE).
-The bundled FFmpeg is a separate program distributed under GPL-2.0-or-later. Its license, exact sources and build script are included in the release under `licenses/ffmpeg-source/`.
+The bundled FFmpeg is a separate program distributed under GPL-2.0-or-later. Its licenses and a link to its exact sources and build script are included under `licenses/ffmpeg/`. The source archive is a separate asset in the same [GitHub release](https://github.com/Mobiwuhu/boathook/releases).

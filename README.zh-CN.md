@@ -1084,4 +1084,4 @@ bun x --bun likec4@1.61.1 start .
 ## 许可证
 
 boathook 采用 [MIT 许可证](LICENSE)。
-随包提供的 FFmpeg 是独立程序，按 GPL-2.0-or-later 分发。发行包的 `licenses/ffmpeg-source/` 包含许可证、对应源码和构建脚本。
+随包提供的 FFmpeg 是独立程序，按 GPL-2.0-or-later 分发。发行包的 `licenses/ffmpeg/` 包含许可证及对应源码和构建脚本的下载地址；源码包作为独立文件放在同一个 [GitHub Release](https://github.com/Mobiwuhu/boathook/releases) 中。

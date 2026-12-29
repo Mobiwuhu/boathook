@@ -272,23 +272,29 @@ try {
 	ffmpeg.sha256 = new Bun.CryptoHasher("sha256")
 		.update(await Bun.file(join(directory, ffmpegPath)).arrayBuffer())
 		.digest("hex");
-	const ffmpegSources = [
-		"ffmpeg-n9.1.tar.gz",
-		"x264-31e19f9.tar.gz",
-		"libvpx-v1.17.0.tar.gz",
-		"build-ffmpeg.sh",
-		"COPYING.GPLv2",
-		"COPYING.x264",
-		"LICENSE.libvpx",
-	];
-	await mkdir(join(licenses, "ffmpeg-source"), { recursive: true });
+	const ffmpegLicenses = ["COPYING.GPLv2", "COPYING.x264", "LICENSE.libvpx"];
+	await mkdir(join(licenses, "ffmpeg"), { recursive: true });
 	await Promise.all(
-		ffmpegSources.map((file) =>
+		ffmpegLicenses.map((file) =>
 			copyFile(
 				join(ffmpegBuild, "sources", file),
-				join(licenses, "ffmpeg-source", file),
+				join(licenses, "ffmpeg", file),
 			),
 		),
+	);
+	const sourceArchive = `ffmpeg-source-${version}.tar.gz`;
+	await run([
+		"tar",
+		"-czf",
+		join(output, sourceArchive),
+		"-C",
+		ffmpegBuild,
+		"sources",
+	]);
+	const sourceRepo = repository ?? "Mobiwuhu/boathook";
+	await Bun.write(
+		join(licenses, "ffmpeg", "SOURCE.txt"),
+		`https://github.com/${sourceRepo}/releases/download/v${version}/${sourceArchive}\n`,
 	);
 	const licenseFiles = await writeBundleLicenses(licenses, {
 		cwd: join(repo, "apps/cli"),
@@ -315,7 +321,9 @@ try {
 		"bin/ffmpeg",
 		ffmpegPath,
 		installerShell,
-		...ffmpegSources.map((file) => join("licenses", "ffmpeg-source", file)),
+		...[...ffmpegLicenses, "SOURCE.txt"].map((file) =>
+			join("licenses", "ffmpeg", file),
+		),
 		...["MIT.txt", "Bun.txt", ...licenseFiles].map((path) =>
 			join("licenses", path),
 		),

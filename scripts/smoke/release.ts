@@ -218,6 +218,15 @@ esac
 			});
 		}
 		const installedRelease = join(env.BOATHOOK_STATE_DIR, "releases", version);
+		const ffmpegLicense = join(installedRelease, "licenses", "ffmpeg");
+		assert(
+			(await Bun.file(join(ffmpegLicense, "SOURCE.txt")).text()).includes(
+				`/releases/download/v${version}/ffmpeg-source-${version}.tar.gz`,
+			),
+		);
+		for (const file of ["COPYING.GPLv2", "COPYING.x264", "LICENSE.libvpx"]) {
+			assert(Bun.file(join(ffmpegLicense, file)).size > 0, file);
+		}
 		assert.deepEqual((await readdir(join(installedRelease, "bin"))).sort(), [
 			"boathook",
 			"ffmpeg",

@@ -152,6 +152,7 @@ jobs:
       - name: Build release archives
         env:
           WITH_PLUGINS: ${{ inputs.with_plugins }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           args=()
           if [[ "$RELEASE_PLATFORM" == linux-x64 ]]; then
@@ -161,6 +162,7 @@ jobs:
             args+=(--with-plugins)
           fi
           bun run release "${args[@]}"
+          bun scripts/smoke/ffmpeg-source.ts "dist/ffmpeg-source-$RELEASE_VERSION.tar.gz"
       - name: Prepare Chrome system libraries
         if: runner.os == 'Linux'
         run: bun ./node_modules/playwright/cli.js install-deps chromium
@@ -185,6 +187,13 @@ jobs:
             dist/boathook-${{ matrix.platform }}-${{ steps.version.outputs.version }}*.tar.gz
             dist/npm/*.tgz
             dist/release.patch
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: boathook-release-ffmpeg-source
+          if-no-files-found: error
+          compression-level: 0
+          path: dist/ffmpeg-source-${{ steps.version.outputs.version }}.tar.gz
 
   publish:
     name: Publish to GitHub Releases and npm
@@ -261,6 +270,15 @@ jobs:
             jq -r --arg name "$1" '.assets[] | select(.name == $name and .state == "uploaded") | .digest // empty' "$release"
           }
           files=()
+          source_archive="ffmpeg-source-$RELEASE_VERSION.tar.gz"
+          source_digest=$(asset_digest "$source_archive")
+          if [[ -z $source_digest ]]; then
+            files+=("dist/$source_archive")
+          else
+            source_dir=$(mktemp -d)
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$source_archive" --dir "$source_dir"
+            bun scripts/smoke/ffmpeg-source.ts "$source_dir/$source_archive"
+          fi
           for platform in linux-x64 darwin-arm64 darwin-x64; do
             archive="boathook-$platform-$RELEASE_VERSION.tar.gz"
             checksum="boathook-$platform.sha256"
