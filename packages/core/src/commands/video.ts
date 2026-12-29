@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { t } from "@boathook/i18n";
 import type { Page } from "playwright";
@@ -11,7 +11,15 @@ import {
 	listArtifactFiles,
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
-import { webmDimensions } from "../artifacts/webm.ts";
+import {
+	attachCursorOverlay,
+	type VideoLifecycle,
+} from "../artifacts/video-cursor.ts";
+import {
+	exportVideo,
+	requireFfmpeg,
+	videoContentType,
+} from "../artifacts/video-export.ts";
 import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
@@ -19,6 +27,12 @@ import { jsonResponse } from "../ipc/result.ts";
 export const videoUsage = t("commands.video.sessionNameTabTabVideoStart");
 
 type Size = { width: number; height: number };
+
+export type StartVideoOptions = {
+	fps?: number;
+	cursor?: boolean;
+	signal?: AbortSignal;
+};
 
 type SavedVideo = {
 	size?: Size;
@@ -31,42 +45,93 @@ type Recording = {
 	page: Page;
 	startedAt: number;
 	staging: string;
-	started: ReturnType<Page["screencast"]["start"]>;
+	started: ReturnType<typeof begin>;
 	finishing?: Promise<SavedVideo>;
 };
+
+class ExportFailure extends Error {
+	constructor(
+		error: unknown,
+		readonly original: string,
+	) {
+		super(
+			t("commands.video.originalSaved", {
+				message: error instanceof Error ? error.message : String(error),
+				path: original,
+			}),
+		);
+	}
+}
+
+async function begin(
+	page: Page,
+	path: string,
+	lifecycle: VideoLifecycle,
+	size?: Size,
+	{ signal, fps, cursor: showCursor }: StartVideoOptions = {},
+) {
+	signal?.throwIfAborted();
+	// Get the handle even if the caller stops waiting. Only this recording can roll it back.
+	const capture = await lifecycle(() =>
+		page.screencast.start({
+			path,
+			size,
+			...(fps === undefined ? {} : { fps }),
+		}),
+	);
+	try {
+		signal?.throwIfAborted();
+		const cursor = showCursor
+			? await attachCursorOverlay(page, lifecycle, signal)
+			: undefined;
+		return { capture, cursor };
+	} catch (error) {
+		await lifecycle(() => capture.dispose()).catch(() => {});
+		throw error;
+	}
+}
 
 export function createVideoState({
 	directory = artifactDirectory("videos"),
 	retention,
+	lifecycle = (run) => run(),
 }: {
 	directory?: string;
 	retention?: string;
+	lifecycle?: VideoLifecycle;
 } = {}) {
 	let recording: Recording | undefined;
 	let interrupted = false;
 
-	async function release(current: Recording): Promise<void> {
-		try {
-			await rm(current.staging, { recursive: true, force: true });
-		} finally {
-			if (recording === current) recording = undefined;
-		}
+	async function release(current: Recording, keepStaging = false) {
+		if (recording === current) recording = undefined;
+		if (!keepStaging)
+			await rm(current.staging, { recursive: true, force: true }).catch(
+				() => {},
+			);
 	}
 
-	async function start(page: Page, size?: Size): Promise<void> {
+	async function start(
+		page: Page,
+		size?: Size,
+		options?: StartVideoOptions,
+	): Promise<void> {
 		if (recording)
 			throw new Error(t("commands.video.videoRecordingAlreadyInProgressStop"));
 
 		const staging = join(directory, `.recording-${randomUUID()}`);
-		const current = {
+		const current: Recording = {
 			confirmed: false,
 			page,
 			startedAt: Date.now(),
 			staging,
-			started: page.screencast.start({
-				path: join(staging, "recording.webm"),
+			started: begin(
+				page,
+				join(staging, "recording.webm"),
+				lifecycle,
 				size,
-			}),
+				options,
+			),
 		};
 		recording = current;
 		try {
@@ -81,38 +146,61 @@ export function createVideoState({
 		}
 	}
 
-	async function save(current: Recording, path: string): Promise<SavedVideo> {
+	async function save(
+		current: Recording,
+		path: string,
+		signal?: AbortSignal,
+	): Promise<SavedVideo> {
+		const { capture, cursor } = await current.started;
+		// Before dispose the caller can still choose another destination.
+		const ffmpeg =
+			videoContentType(path) === "video/mp4" ? requireFfmpeg() : undefined;
 		await mkdir(dirname(path), { recursive: true });
+		signal?.throwIfAborted();
+		const source = join(current.staging, "recording.webm");
+		const elapsedMs = Math.max(0, Date.now() - current.startedAt);
+		let keepStaging = false;
+		let saved: SavedVideo;
 		try {
-			const capture = await current.started;
-			await capture.dispose();
-			const staged = Bun.file(join(current.staging, "recording.webm"));
-			if (!(await staged.exists()) || staged.size === 0)
-				throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
-			const size = await webmDimensions(staged);
-			const sizeBytes = await Bun.write(path, staged);
-			applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
-			return {
-				path,
-				size,
-				elapsed: Math.floor((Date.now() - current.startedAt) / 1000),
-				sizeBytes,
-			};
+			try {
+				await lifecycle(() => capture.dispose());
+			} finally {
+				await cursor?.dispose();
+			}
+			const result = await exportVideo({
+				source,
+				out: path,
+				ffmpeg,
+				signal,
+			});
+			saved = { path, elapsed: Math.floor(elapsedMs / 1000), ...result };
+		} catch (error) {
+			if (!Bun.file(source).size) throw error;
+			const original = defaultArtifactPath(directory, "video-original", "webm");
+			try {
+				await rename(source, original);
+			} catch {
+				keepStaging = true;
+			}
+			throw new ExportFailure(error, resolve(keepStaging ? source : original));
 		} finally {
-			await release(current);
+			await release(current, keepStaging);
 		}
+		applyArtifactRetention(directory, VIDEO_ARTIFACT_KIND, retention);
+		return saved;
 	}
 
 	async function finish(
 		page?: Page,
 		out?: string,
+		signal?: AbortSignal,
 	): Promise<SavedVideo | undefined> {
 		const current = recording;
 		if (!current || (page && current.page !== page)) return;
 		if (current.finishing) return current.finishing;
 
 		const path = out ?? defaultArtifactPath(directory, "video", "webm");
-		const finishing = save(current, path);
+		const finishing = save(current, path, signal);
 		current.finishing = finishing;
 		try {
 			return await finishing;
@@ -133,8 +221,10 @@ export function createVideoState({
 				// A manually closed page can disappear before Screencast saves its file.
 			}
 		}
-		if (recording && recording !== current) return;
+		if (recording !== current) return;
 		interrupted = true;
+		const started = await current.started.catch(() => undefined);
+		await started?.cursor?.dispose().catch(() => {});
 		await release(current);
 	}
 
@@ -191,6 +281,12 @@ export function parseVideoSize(value: string): Size | undefined {
 		return { width, height };
 }
 
+export function parseVideoFps(value: string): number | undefined {
+	if (!/^\d+$/.test(value)) return;
+	const fps = Number(value);
+	if (Number.isSafeInteger(fps) && fps >= 1 && fps <= 60) return fps;
+}
+
 export function listVideos(directory: string, json = false): Response {
 	const videos = listArtifactFiles(directory, VIDEO_ARTIFACT_KIND);
 	if (json) return jsonResponse(videos);
@@ -214,20 +310,30 @@ export async function startVideo(
 	parsedSize?: Size,
 	shared = false,
 	json = false,
+	options?: StartVideoOptions,
 ): Promise<Response> {
 	try {
+		const extras = {
+			...(options?.fps !== undefined ? { fps: options.fps } : {}),
+			...(options?.cursor ? { cursor: true } : {}),
+		};
 		if (shared) {
-			await video.start(page);
-			if (json) return jsonResponse({ recording: true, shared: true });
+			await video.start(page, undefined, options);
+			if (json)
+				return jsonResponse({ recording: true, shared: true, ...extras });
 			return {
 				ok: true,
 				data: t("commands.video.videoRecordingStartedAtActiveTrace"),
 			};
 		}
-		const { width, height } = parsedSize ?? (await measure(page)).visual;
-		const size = { width: Math.round(width), height: Math.round(height) };
-		await video.start(page, size);
-		if (json) return jsonResponse({ recording: true, shared: false, size });
+		const measured = parsedSize ?? (await measure(page)).visual;
+		const size = {
+			width: Math.round(measured.width),
+			height: Math.round(measured.height),
+		};
+		await video.start(page, size, options);
+		if (json)
+			return jsonResponse({ recording: true, shared: false, size, ...extras });
 		return {
 			ok: true,
 			data: t("commands.video.videoRecordingStartedXUseSession", {
@@ -244,13 +350,22 @@ export async function startVideo(
 	}
 }
 
+function videoAttachment(path: string) {
+	return {
+		name: t("commands.video.attachment.video"),
+		path,
+		contentType: videoContentType(path),
+	};
+}
+
 export async function stopVideo(
 	video: ReturnType<typeof createVideoState>,
 	out?: string,
 	json = false,
+	signal?: AbortSignal,
 ): Promise<Response> {
 	try {
-		const file = await video.finish(undefined, out);
+		const file = await video.finish(undefined, out, signal);
 		if (!file)
 			return {
 				ok: false,
@@ -275,19 +390,16 @@ export async function stopVideo(
 				};
 		return {
 			...response,
-			attachments: [
-				{
-					name: t("commands.video.attachment.video"),
-					path,
-					contentType: "video/webm",
-				},
-			],
+			attachments: [videoAttachment(path)],
 		};
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return {
 			ok: false,
 			error: t("commands.video.failedStopVideoRecording", { message }),
+			...(error instanceof ExportFailure
+				? { attachments: [videoAttachment(error.original)] }
+				: {}),
 		};
 	}
 }

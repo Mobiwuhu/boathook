@@ -19,6 +19,7 @@ import { countScreenshots, listScreenshots } from "../screenshots.ts";
 import { listTraces, viewTrace } from "../trace.ts";
 import {
 	listVideos,
+	parseVideoFps,
 	parseVideoSize,
 	startVideo,
 	stopVideo,
@@ -234,13 +235,17 @@ export const artifactsCommands = {
 	),
 	video: commandGroup(
 		{
-			description: t("help.artifacts.recordTabAsWebmAndManage"),
+			description: t("help.artifacts.recordTabAndManageVideos"),
 			usage: videoUsage,
 		},
 		{
 			start: parsedSessionCommand({
 				description: t("help.artifacts.startRecordingSelectedTab"),
-				options: z.object({ size: z.string().optional() }),
+				options: z.object({
+					size: z.string().optional(),
+					fps: z.string().optional(),
+					cursor: z.boolean().optional(),
+				}),
 				plan: ({ options }) => {
 					const size =
 						options.size === undefined
@@ -248,26 +253,31 @@ export const artifactsCommands = {
 							: parseVideoSize(options.size);
 					if (options.size !== undefined && !size)
 						throw new Error(t("help.artifacts.invalidSizeFormatExpectedWxhE"));
+					const fps =
+						options.fps === undefined ? undefined : parseVideoFps(options.fps);
+					if (options.fps !== undefined && !fps)
+						throw new Error(t("help.artifacts.invalidFpsExpectedIntegerRange"));
 					return {
 						run: ({ withPage, videoState, trace, request }) =>
-							withPage(({ page }) =>
+							withPage(({ page, signal }) =>
 								startVideo(
 									videoState,
 									page,
 									size,
 									trace.capturesScreens,
 									request.json,
+									{ fps, cursor: options.cursor, signal },
 								),
 							),
 					};
 				},
 			}),
 			stop: parsedContextCommand({
-				description: t("help.artifacts.stopRecordingAndSaveWebmFile"),
+				description: t("help.artifacts.stopRecordingAndSaveVideo"),
 				defaultTimeoutMs: 60_000,
 				options: z.object({ out: callerPath().min(1).optional() }),
-				run: ({ input, videoState, request }) =>
-					stopVideo(videoState, input.options.out, request.json),
+				run: ({ input, videoState, request, signal }) =>
+					stopVideo(videoState, input.options.out, request.json, signal),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),

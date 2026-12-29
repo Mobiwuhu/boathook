@@ -39,15 +39,31 @@ export async function writeArtifact(
 	signal?: AbortSignal,
 	beforeCommit?: () => Promise<void>,
 ) {
+	return writeArtifactFile(
+		path,
+		async (pending) => {
+			await Bun.write(pending, bytes);
+			await beforeCommit?.();
+		},
+		signal,
+	);
+}
+
+// Place the pending file beside its destination even when the capture is on another volume.
+export async function writeArtifactFile<T>(
+	path: string,
+	write: (pending: string) => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
 	const directory = dirname(path);
 	const pending = join(directory, `.${basename(path)}.${crypto.randomUUID()}`);
 	await mkdir(directory, { recursive: true });
 	try {
 		signal?.throwIfAborted();
-		await Bun.write(pending, bytes);
-		await beforeCommit?.();
+		const result = await write(pending);
 		signal?.throwIfAborted();
 		renameSync(pending, path);
+		return result;
 	} catch (error) {
 		await rm(pending, { force: true }).catch(() => {});
 		throw error;
@@ -87,7 +103,7 @@ export const VIDEO_ARTIFACT_KIND: ArtifactKind = {
 	directory: "videos",
 	label: (count) =>
 		count === 1 ? t("artifacts.store.video") : t("artifacts.store.videos"),
-	extensions: new Set([".webm"]),
+	extensions: new Set([".webm", ".mp4"]),
 };
 
 export function formatArtifactBytes(bytes: number): string {

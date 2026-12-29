@@ -323,9 +323,13 @@ boathook --session qa viewport set 640 480 2
 
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
-`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` 附件读取文件的绝对路径。
+`boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存（当 `--out` 以 `.mp4` 结尾时通过 `ffmpeg` 输出 H.264 MP4）。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` / `video/mp4` 附件读取文件的绝对路径。
 
-单独录像时，`video start --size 640x480` 指定输出尺寸。先启动 `trace start --screenshots` 时，录像沿用现有画面流，启动时提示尺寸限制，`video stop` 报告 WebM 的实际尺寸。
+用 `video start --size 640x480` 指定画面尺寸，`--fps 6` 按每秒 6 帧录制（可选 1–60，默认 25）。WebM 由内置录制器按指定帧率直接保存。已开启 `trace start --screenshots` 时，录像沿用追踪的画面尺寸。`video stop` 报告实际尺寸。
+
+用 `video start --cursor` 显示白色鼠标指针和蓝色点击波纹。录制中的标签页会添加临时浮层，录像和期间的截图都能看到指针。浮层不拦截点击，不进入可访问性快照，停录时自动移除。录制 WebM 无需安装系统 FFmpeg，开启光标也一样。
+
+导出 MP4 需要支持 libx264 的 `ffmpeg`。请在启动会话前将它加入 PATH，或用 `BOATHOOK_FFMPEG` 指定可执行文件。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
 
 用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。主页面的标注使用快照中取整到 CSS 像素的矩形。帧内元素由驱动返回相对主页面的矩形。图片像素尺寸随设备像素比变化。
 
