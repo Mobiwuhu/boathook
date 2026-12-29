@@ -19,6 +19,7 @@ import { countScreenshots, listScreenshots } from "../screenshots.ts";
 import { listTraces, viewTrace } from "../trace.ts";
 import {
 	listVideos,
+	parseVideoFps,
 	parseVideoSize,
 	startVideo,
 	stopVideo,
@@ -240,7 +241,11 @@ export const artifactsCommands = {
 		{
 			start: parsedSessionCommand({
 				description: t("help.artifacts.startRecordingSelectedTab"),
-				options: z.object({ size: z.string().optional() }),
+				options: z.object({
+					size: z.string().optional(),
+					fps: z.string().optional(),
+					cursor: z.boolean().optional(),
+				}),
 				plan: ({ options }) => {
 					const size =
 						options.size === undefined
@@ -248,15 +253,26 @@ export const artifactsCommands = {
 							: parseVideoSize(options.size);
 					if (options.size !== undefined && !size)
 						throw new Error(t("help.artifacts.invalidSizeFormatExpectedWxhE"));
+					const fps =
+						options.fps === undefined ? undefined : parseVideoFps(options.fps);
+					if (options.fps !== undefined && !fps)
+						throw new Error(t("help.artifacts.invalidFpsExpectedIntegerRange"));
+					const startOptions =
+						fps !== undefined || options.cursor
+							? { fps, cursor: options.cursor }
+							: undefined;
 					return {
 						run: ({ withPage, videoState, trace, request }) =>
-							withPage(({ page }) =>
+							withPage(({ page, withPageLifetime }) =>
 								startVideo(
 									videoState,
 									page,
 									size,
 									trace.capturesScreens,
 									request.json,
+									startOptions
+										? { ...startOptions, withPageLifetime }
+										: undefined,
 								),
 							),
 					};

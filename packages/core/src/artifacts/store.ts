@@ -87,7 +87,7 @@ export const VIDEO_ARTIFACT_KIND: ArtifactKind = {
 	directory: "videos",
 	label: (count) =>
 		count === 1 ? t("artifacts.store.video") : t("artifacts.store.videos"),
-	extensions: new Set([".webm"]),
+	extensions: new Set([".webm", ".mp4"]),
 };
 
 export function formatArtifactBytes(bytes: number): string {
