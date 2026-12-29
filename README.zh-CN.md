@@ -325,9 +325,11 @@ boathook --session qa viewport set 640 480 2
 
 `boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存（当 `--out` 以 `.mp4` 结尾时通过 `ffmpeg` 输出 H.264 MP4）。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` / `video/mp4` 附件读取文件的绝对路径。
 
-用 `video start --size 640x480` 指定画面尺寸，`--fps 6` 按每秒 6 帧录制（可选 1–60，默认 25）。普通 WebM 由内置录制器按指定帧率直接保存。已开启 `trace start --screenshots` 时，录像沿用追踪的画面尺寸。`video stop` 报告实际尺寸。
+用 `video start --size 640x480` 指定画面尺寸，`--fps 6` 按每秒 6 帧录制（可选 1–60，默认 25）。WebM 由内置录制器按指定帧率直接保存。已开启 `trace start --screenshots` 时，录像沿用追踪的画面尺寸。`video stop` 报告实际尺寸。
 
-加上 `--cursor` 可显示鼠标红点、短拖尾和点击波纹，不向页面添加 DOM 节点。请在启动会话前将 `ffmpeg` 加入 PATH，或用 `BOATHOOK_FFMPEG` 指定可执行文件。合成光标需要 `ass` 滤镜（libass），带光标的 WebM 需要 libvpx-vp9，MP4 需要 libx264。普通录制导出 MP4 时若找不到可执行文件，录制会继续，可改存 WebM。停录后导出失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
+用 `video start --cursor` 显示白色鼠标指针和蓝色点击波纹。录制中的标签页会添加临时浮层，录像和期间的截图都能看到指针。浮层不拦截点击，不进入可访问性快照，停录时自动移除。录制 WebM 无需安装系统 FFmpeg，开启光标也一样。
+
+导出 MP4 需要支持 libx264 的 `ffmpeg`。请在启动会话前将它加入 PATH，或用 `BOATHOOK_FFMPEG` 指定可执行文件。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
 
 用 `--annotate` 从新生成的交互元素快照绘制编号。JSON 回执把每个编号映射到元素引用，并返回对应的 `snapshotId`。元素裁剪沿用已选帧。主页面的标注使用快照中取整到 CSS 像素的矩形。帧内元素由驱动返回相对主页面的矩形。图片像素尺寸随设备像素比变化。
 

@@ -12,7 +12,7 @@ import {
 	VIDEO_ARTIFACT_KIND,
 } from "../artifacts/store.ts";
 import {
-	attachCursorTracker,
+	attachCursorOverlay,
 	type VideoLifecycle,
 } from "../artifacts/video-cursor.ts";
 import {
@@ -68,10 +68,9 @@ async function begin(
 	path: string,
 	lifecycle: VideoLifecycle,
 	size?: Size,
-	{ signal, fps, cursor: trackCursor }: StartVideoOptions = {},
+	{ signal, fps, cursor: showCursor }: StartVideoOptions = {},
 ) {
 	signal?.throwIfAborted();
-	const ffmpeg = trackCursor ? requireFfmpeg() : undefined;
 	// Get the handle even if the caller stops waiting. Only this recording can roll it back.
 	const capture = await lifecycle(() =>
 		page.screencast.start({
@@ -82,10 +81,10 @@ async function begin(
 	);
 	try {
 		signal?.throwIfAborted();
-		const cursor = trackCursor
-			? await attachCursorTracker(page, lifecycle, signal)
+		const cursor = showCursor
+			? await attachCursorOverlay(page, lifecycle, signal)
 			: undefined;
-		return { capture, cursor, ffmpeg };
+		return { capture, cursor };
 	} catch (error) {
 		await lifecycle(() => capture.dispose()).catch(() => {});
 		throw error;
@@ -152,11 +151,10 @@ export function createVideoState({
 		path: string,
 		signal?: AbortSignal,
 	): Promise<SavedVideo> {
-		const { capture, cursor, ffmpeg: cursorEncoder } = await current.started;
+		const { capture, cursor } = await current.started;
 		// Before dispose the caller can still choose another destination.
 		const ffmpeg =
-			cursorEncoder ??
-			(videoContentType(path) === "video/mp4" ? requireFfmpeg() : undefined);
+			videoContentType(path) === "video/mp4" ? requireFfmpeg() : undefined;
 		await mkdir(dirname(path), { recursive: true });
 		signal?.throwIfAborted();
 		const source = join(current.staging, "recording.webm");
@@ -172,8 +170,6 @@ export function createVideoState({
 			const result = await exportVideo({
 				source,
 				out: path,
-				events: cursor?.events,
-				elapsedMs,
 				ffmpeg,
 				signal,
 			});

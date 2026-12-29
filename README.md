@@ -327,7 +327,9 @@ Use `boathook --session qa video start` to record the current CLI tab or `boatho
 
 Use `video start --size 640x480` to set the frame size and `--fps 6` to record at six frames per second (1–60, default 25). WebM uses the bundled recorder at the requested frame rate. When `trace start --screenshots` is already active, the recorder shares its frame size. `video stop` reports the actual dimensions.
 
-Add `--cursor` for a pointer dot, short trail and click ripples without adding DOM nodes. Start the session with `ffmpeg` on PATH or set `BOATHOOK_FFMPEG` to its executable. Cursor rendering uses the `ass` filter (libass) and WebM encoding uses libvpx-vp9. MP4 needs libx264. If the executable is missing when you request MP4, the recording stays active so you can save a plain recording as WebM. If export fails after recording stops, the error gives the original WebM path and the destination stays untouched.
+Use `video start --cursor` to show a white pointer and blue click ripples. The recorded tab draws a temporary, non-interactive overlay. It appears in both the video and screenshots taken while recording, stays out of accessibility snapshots, and disappears when recording stops. WebM recordings with or without the pointer need no system FFmpeg.
+
+For MP4, start the session with `ffmpeg` (including libx264) on PATH or set `BOATHOOK_FFMPEG` to its executable. If the executable is missing, the recording stays active so you can save it as WebM. If encoding fails after recording stops, the error gives the original WebM path and the destination stays untouched.
 
 Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Main-page markers use the snapshot’s rounded CSS pixel bounds. For elements inside frames, boathook asks the driver for bounds relative to the main page. The encoded image reflects the device pixel ratio.
 

@@ -56,7 +56,6 @@ function mockPage({
 	viewport = { width: 390, height: 844 },
 } = {}) {
 	let output: string;
-	let bindingHandler: ((source: unknown, payload: unknown) => void) | undefined;
 	const finish = mock(async () => {
 		if (noOutput) return;
 		mkdirSync(dirname(output), { recursive: true });
@@ -71,20 +70,22 @@ function mockPage({
 		}),
 	};
 	const removeBinding = mock(async () => {});
+	const exposeBinding = mock(async () => {
+		onReturn("binding");
+		return { dispose: removeBinding };
+	});
 	const removeInit = mock(async () => {});
-	const exposeBinding = mock(
-		async (_name: string, fn: (source: unknown, payload: unknown) => void) => {
-			bindingHandler = fn;
-			onReturn("binding");
-			return { dispose: removeBinding };
-		},
-	);
 	const addInitScript = mock(async () => {
 		onReturn("init");
 		return { dispose: removeInit };
 	});
 	const evaluate = mock(async () => ({ visual: viewport }));
-	const frame = { evaluate, parentFrame: () => null, isDetached: () => false };
+	const frame = {
+		evaluate: mock(async () => {
+			onReturn("frame");
+		}),
+		isDetached: () => false,
+	};
 	const page = {
 		frames: () => [frame],
 		screencast,
@@ -100,19 +101,9 @@ function mockPage({
 		finish,
 		exposeBinding,
 		addInitScript,
-		evaluate,
 		removeBinding,
 		removeInit,
-		emitCursor(payload: {
-			x: number;
-			y: number;
-			type: "move" | "down" | "up";
-		}) {
-			return bindingHandler?.(
-				{ frame },
-				{ ...payload, viewport: { ...viewport, scale: 1 } },
-			);
-		},
+		frame,
 	};
 }
 
@@ -463,13 +454,14 @@ describe("video commands", () => {
 		expect(withPage).not.toHaveBeenCalled();
 	});
 
-	test("plain WebM recording never installs cursor tracking or requires ffmpeg", async () => {
+	test("plain WebM recording never installs a cursor or requires ffmpeg", async () => {
 		process.env.BOATHOOK_FFMPEG = "";
 		const mockObj = mockPage();
 		const { run } = setup(undefined, true);
 		const out = join(directory, "plain.webm");
 		expect((await run(["start"], mockObj.page)).ok).toBe(true);
 		expect(mockObj.exposeBinding).not.toHaveBeenCalled();
+		expect(mockObj.frame.evaluate).not.toHaveBeenCalled();
 		expect(mockObj.addInitScript).not.toHaveBeenCalled();
 		expect(await run(["stop", "--out", out])).toMatchObject({
 			ok: true,
@@ -477,36 +469,31 @@ describe("video commands", () => {
 		});
 	});
 
-	test("records native --fps without ffmpeg and keeps recording if .mp4 is unavailable", async () => {
-		process.env.BOATHOOK_FFMPEG = "";
-		const { run } = setup();
-		const first = mockPage();
-		expect(await run(["start", "--cursor"], first.page)).toMatchObject({
-			ok: false,
-			error: expect.stringContaining("ffmpeg"),
+	test("uses native capture for --cursor and --fps even when MP4 is unavailable", async () => {
+		process.env.BOATHOOK_FFMPEG = join(directory, "no-such-executable");
+		const { run } = setup(undefined, true);
+		const obj = mockPage();
+		expect(
+			await run(["start", "--fps", "6", "--cursor"], obj.page),
+		).toMatchObject({
+			ok: true,
+			data: { recording: true, fps: 6, cursor: true },
 		});
-		expect(first.screencast.start).not.toHaveBeenCalled();
-
-		const second = mockPage();
-		expect((await run(["start", "--fps", "6"], second.page)).ok).toBe(true);
-		expect(second.screencast.start).toHaveBeenCalledWith(
+		expect(obj.screencast.start).toHaveBeenCalledWith(
 			expect.objectContaining({ fps: 6 }),
 		);
-		expect(second.exposeBinding).not.toHaveBeenCalled();
-		expect((await run(["stop"])).ok).toBe(true);
-		process.env.BOATHOOK_FFMPEG = join(directory, "no-such-executable");
-
-		const third = mockPage();
-		expect((await run(["start"], third.page)).ok).toBe(true);
+		expect(obj.addInitScript).toHaveBeenCalledTimes(1);
 		expect(
 			await run(["stop", "--out", join(directory, "blocked.mp4")]),
 		).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("ffmpeg"),
 		});
-		expect(third.finish).not.toHaveBeenCalled();
+		expect(obj.finish).not.toHaveBeenCalled();
+		expect(obj.removeInit).not.toHaveBeenCalled();
 		const fallback = join(directory, "saved.webm");
 		expect((await run(["stop", "--out", fallback])).ok).toBe(true);
+		expect(obj.removeInit).toHaveBeenCalledTimes(1);
 		expect(await Bun.file(fallback).text()).toBe("fake-video-data");
 	});
 
@@ -599,6 +586,7 @@ describe("video commands", () => {
 		"capture",
 		"binding",
 		"init",
+		"frame",
 	])("releases late %s handles after cancelling start", async (step) => {
 		process.env.BOATHOOK_FFMPEG = "/usr/bin/false";
 		const controller = new AbortController();
@@ -620,39 +608,38 @@ describe("video commands", () => {
 		await expect(task).rejects.toThrow();
 		expect(obj.finish).toHaveBeenCalledTimes(1);
 		expect(obj.removeBinding).toHaveBeenCalledTimes(step === "capture" ? 0 : 1);
-		expect(obj.removeInit).toHaveBeenCalledTimes(step === "init" ? 1 : 0);
+		expect(obj.removeInit).toHaveBeenCalledTimes(
+			step === "init" || step === "frame" ? 1 : 0,
+		);
+		if (step === "frame") expect(obj.frame.evaluate).toHaveBeenCalledTimes(2);
 		expect(readdirSync(directory)).toEqual([]);
 		expect(await video.finish()).toBeUndefined();
 	});
 
-	test("owns bindings and init scripts only for the current recording", async () => {
-		process.env.BOATHOOK_FFMPEG = "/usr/bin/false";
+	test("rolls back partial cursor installation and cleans up on interruption", async () => {
 		const { run, video } = setup();
-		const {
-			page,
-			exposeBinding,
-			addInitScript,
-			removeBinding,
-			removeInit,
-			finish,
-		} = mockPage();
+		const { page, addInitScript, frame, removeInit, removeBinding, finish } =
+			mockPage();
 		addInitScript.mockRejectedValueOnce(new Error("init failed"));
 		expect(await run(["start", "--cursor"], page)).toMatchObject({
 			ok: false,
 			error: expect.stringContaining("init failed"),
 		});
 		expect(finish).toHaveBeenCalledTimes(1);
-		expect(removeBinding).toHaveBeenCalledTimes(1);
+		expect(removeInit).not.toHaveBeenCalled();
+		frame.evaluate.mockRejectedValueOnce(new Error("activation failed"));
+		expect(await run(["start", "--cursor"], page)).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("activation failed"),
+		});
+		expect(finish).toHaveBeenCalledTimes(2);
+		expect(removeInit).toHaveBeenCalledTimes(1);
+		expect(frame.evaluate).toHaveBeenCalledTimes(2);
 		expect(readdirSync(directory)).toEqual([]);
 		expect((await run(["start", "--cursor"], page)).ok).toBe(true);
-		process.env.BOATHOOK_FFMPEG = "";
-		expect((await run(["stop"])).ok).toBe(true);
-		process.env.BOATHOOK_FFMPEG = "/usr/bin/false";
-		expect(removeInit).toHaveBeenCalledTimes(1);
-		expect((await run(["start", "--cursor"], page)).ok).toBe(true);
 		await video.interrupt(page);
-		expect(exposeBinding).toHaveBeenCalledTimes(3);
 		expect(removeInit).toHaveBeenCalledTimes(2);
+		expect(frame.evaluate).toHaveBeenCalledTimes(4);
 		expect(removeBinding).toHaveBeenCalledTimes(3);
 	});
 });
@@ -680,13 +667,9 @@ function source(size = "160x120") {
 }
 
 describe.skipIf(!ffmpeg)("video encoding", () => {
-	test("BrowserOperations keeps tracking between commands and fits the cursor to the unpadded image", async () => {
+	test("BrowserOperations keeps the overlay until a later command stops recording and exports MP4", async () => {
 		const context = {} as BrowserContext;
-		// The 320x160 viewport occupies the upper 160x80 of the 160x120 track.
-		const obj = mockPage({
-			bytes: source(),
-			viewport: { width: 320, height: 160 },
-		});
+		const obj = mockPage({ bytes: source() });
 		const raw = Object.assign(obj.page, { context: () => context });
 		const ops = new BrowserOperations(context);
 		const bound = ops.expose(raw);
@@ -704,9 +687,7 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 				},
 			),
 		);
-		await obj.emitCursor({ x: 160, y: 120, type: "move" });
-		await obj.emitCursor({ x: 160, y: 120, type: "down" });
-		await obj.emitCursor({ x: 160, y: 120, type: "up" });
+		expect(obj.removeInit).not.toHaveBeenCalled();
 		const out = join(directory, "cursor.mp4");
 		const saved = await ops.run(context, undefined, () =>
 			stopVideo(state, out, true),
@@ -721,25 +702,7 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			},
 			attachments: [{ name: "Video", path: out, contentType: "video/mp4" }],
 		});
-		const rgb = encode(
-			"-ss",
-			"0.5",
-			"-i",
-			out,
-			"-frames:v",
-			"1",
-			"-f",
-			"rawvideo",
-			"-pix_fmt",
-			"rgb24",
-			"pipe:1",
-		);
-		const red = (y: number) => {
-			const i = (y * 160 + 80) * 3;
-			return rgb[i] > 200 && rgb[i + 1] < 120 && rgb[i + 2] < 120;
-		};
-		expect(red(60)).toBe(true);
-		expect(red(90)).toBe(false);
+		expect(obj.removeInit).toHaveBeenCalledTimes(1);
 		expect(await videoDimensions(Bun.file(out), "avc")).toEqual({
 			width: 160,
 			height: 120,
@@ -767,44 +730,27 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			});
 		}
 	});
-	test("WebM keeps VP9 and the requested native rate whether the pointer moves or not", async () => {
+	test("WebM is an unchanged copy of the VP9 capture with and without a cursor", async () => {
 		const { run } = setup(undefined, true);
-		const obj = mockPage({
-			bytes: source(),
-			viewport: { width: 160, height: 120 },
-		});
-		for (const move of [true, false]) {
-			expect(
-				await run(
-					["start", "--size", "160x120", "--fps", "6", "--cursor"],
-					obj.page,
-				),
-			).toMatchObject({
-				ok: true,
-				data: {
-					recording: true,
-					shared: false,
-					size: { width: 160, height: 120 },
-					fps: 6,
-					cursor: true,
-				},
-			});
-			expect(obj.screencast.start).toHaveBeenCalledWith(
-				expect.objectContaining({ fps: 6 }),
-			);
-			if (move) await obj.emitCursor({ type: "move", x: 80, y: 60 });
-			const path = join(directory, `cursor-${move}.webm`);
+		const bytes = source();
+		process.env.BOATHOOK_FFMPEG = "/usr/bin/false";
+		for (const cursor of [true, false]) {
+			const obj = mockPage({ bytes });
+			const args = ["start", "--size", "160x120", "--fps", "6"];
+			if (cursor) args.push("--cursor");
+			expect((await run(args, obj.page)).ok).toBe(true);
+			expect(obj.addInitScript).toHaveBeenCalledTimes(cursor ? 1 : 0);
+			const path = join(directory, `cursor-${cursor}.webm`);
 			expect(await run(["stop", "--out", path])).toMatchObject({
 				ok: true,
+				data: { size: { width: 160, height: 120 } },
 				attachments: [{ name: "Video", path, contentType: "video/webm" }],
 			});
+			expect(readFileSync(path).equals(bytes)).toBe(true);
 			expect(await videoDimensions(Bun.file(path), "vp9")).toEqual({
 				width: 160,
 				height: 120,
 			});
-			expect(
-				readFileSync(path).equals(readFileSync(join(directory, "source.webm"))),
-			).toBe(!move);
 		}
 	});
 	test("pads an odd-sized source for H.264 and reports the encoded track dimensions", async () => {

@@ -1,95 +1,64 @@
 import { expect, mock, test } from "bun:test";
-import { runInNewContext } from "node:vm";
 import type { Page } from "playwright";
-import { attachCursorTracker } from "../../packages/core/src/artifacts/video-cursor.ts";
+import { attachCursorOverlay } from "../../packages/core/src/artifacts/video-cursor.ts";
 
-test("stopping drains nested-frame coordinates in arrival order and releases frame handles", async () => {
-	const viewport = { width: 1440, height: 900, scale: 1 };
-	const blocked = Promise.withResolvers<void>();
-	const release = mock(async () => {});
-	const evaluate = mock(async () => {});
-	const main = { evaluate, parentFrame: () => null };
-	function child(
-		parent: unknown,
-		left: number,
-		top: number,
-		scale: number,
-		border: number,
-	) {
-		return {
-			evaluate,
-			parentFrame: () => parent,
-			async frameElement() {
-				return {
-					dispose: release,
-					async evaluate(fn: (...args: never[]) => unknown, sample: unknown) {
-						await blocked.promise;
-						return runInNewContext(`(${fn})(host, sample)`, {
-							sample,
-							host: {
-								clientTop: border,
-								clientLeft: border,
-								offsetWidth: 200,
-								offsetHeight: 160,
-								getBoundingClientRect: () => ({
-									left,
-									top,
-									width: 200 * scale,
-									height: 160 * scale,
-								}),
-							},
-							getComputedStyle: () => ({
-								paddingLeft: "2px",
-								paddingTop: "2px",
-							}),
-							window: {},
-							innerWidth: viewport.width,
-							innerHeight: viewport.height,
-							devicePixelRatio: 2,
-						});
-					},
-				};
-			},
-		};
-	}
-	const parent = child(main, 380, 220, 0.5, 4);
-	const frame = child(parent, 30, 20, 1, 2);
-	const unregister = mock(async () => {});
-	let receive!: (source: { frame: unknown }, sample: unknown) => Promise<void>;
+test("partial activation finishes in every frame before rolling back the overlay", async () => {
+	const pending = Promise.withResolvers<void>();
+	const dispose = mock(async () => {});
+	const failed = mock(async () => {}).mockRejectedValueOnce(
+		new Error("frame failed"),
+	);
+	const late = mock(async () => {}).mockImplementationOnce(
+		() => pending.promise,
+	);
 	const page = {
-		frames: () => [main, parent, frame],
+		exposeBinding: async () => ({ dispose: async () => {} }),
+		addInitScript: async () => ({ dispose }),
+		frames: () =>
+			[failed, late].map((evaluate) => ({ evaluate, isDetached: () => false })),
 		isClosed: () => false,
-		async exposeBinding(_name: string, callback: typeof receive) {
-			receive = callback;
-			return { dispose: unregister };
-		},
-		async addInitScript() {
-			return { dispose: async () => {} };
-		},
 	} as unknown as Page;
-	const tracker = await attachCursorTracker(page);
-	expect(evaluate).toHaveBeenCalledTimes(3);
-	const sample = {
-		x: 100,
-		y: 60,
-		type: "down",
-		viewport: { width: 200, height: 160, scale: 1 },
-	};
-	const click = receive({ frame }, sample);
-	await receive({ frame: main }, { ...sample, x: NaN });
-	await receive({ frame: main }, { ...sample, type: "up", viewport });
-	const disposing = tracker.dispose();
+	const start = attachCursorOverlay(page, (run) => run());
 	await Bun.sleep(0);
-	expect(unregister).not.toHaveBeenCalled();
-	blocked.resolve();
-	await disposing;
-	await click;
-	await receive({ frame }, sample);
-	expect(release).toHaveBeenCalledTimes(2);
-	expect(unregister).toHaveBeenCalledTimes(1);
-	expect(evaluate).toHaveBeenCalledTimes(6);
-	expect(tracker.events.map(({ t, ...rest }) => rest)).toEqual([
-		{ type: "down", x: 450, y: 265, viewport },
-		{ type: "up", x: 100, y: 60, viewport },
-	]);
+	expect(late).toHaveBeenCalledTimes(1);
+	expect(dispose).not.toHaveBeenCalled();
+	pending.resolve();
+	await expect(start).rejects.toThrow("frame failed");
+	expect(dispose).toHaveBeenCalledTimes(1);
+	expect(failed).toHaveBeenCalledTimes(2);
+	expect(late).toHaveBeenCalledTimes(2);
+});
+
+test("cleanup removes the init script before visiting the currently attached frames", async () => {
+	const order: string[] = [];
+	const frame = (name: string) => ({
+		evaluate: async () => {
+			order.push(name);
+		},
+	});
+	const detached = {
+		evaluate: async () => {
+			throw new Error("gone");
+		},
+		isDetached: () => true,
+	};
+	let frames = [frame("original"), detached];
+	const page = {
+		exposeBinding: async () => ({
+			dispose: async () => {
+				order.push("binding");
+			},
+		}),
+		addInitScript: async () => ({
+			dispose: async () => {
+				order.push("dispose");
+			},
+		}),
+		frames: () => frames,
+		isClosed: () => false,
+	} as unknown as Page;
+	const overlay = await attachCursorOverlay(page, (run) => run());
+	frames = [frame("replacement")];
+	await overlay.dispose();
+	expect(order).toEqual(["original", "dispose", "replacement", "binding"]);
 });
