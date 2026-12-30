@@ -117,8 +117,12 @@ function describePageAction(request: Request): string {
 					: undefined;
 		if (rawUrl) {
 			try {
-				const path = new URL(rawUrl).pathname || "/";
-				return `goto ${path.slice(0, 32)}`;
+				const parsed = new URL(rawUrl);
+				if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+					const path = parsed.pathname || "/";
+					return `goto ${path.slice(0, 32)}`;
+				}
+				return "goto";
 			} catch {
 				return "goto";
 			}

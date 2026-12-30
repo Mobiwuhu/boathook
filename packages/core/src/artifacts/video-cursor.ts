@@ -219,8 +219,11 @@ export async function attachPageLoadTracker(
 		try {
 			if (typeof page.url === "function") {
 				const url = new URL(page.url());
-				const path = url.pathname && url.pathname !== "/" ? url.pathname : "/";
-				label = `navigate ${path.slice(0, 30)}`;
+				if (url.protocol === "http:" || url.protocol === "https:") {
+					const path =
+						url.pathname && url.pathname !== "/" ? url.pathname : "/";
+					label = `navigate ${path.slice(0, 30)}`;
+				}
 			}
 		} catch {
 			// Ignore non-HTTP or transient URLs.
