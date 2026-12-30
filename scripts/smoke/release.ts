@@ -413,19 +413,16 @@ esac
 			const saved = JSON.parse(
 				await run([...scope, "--json", "video", "stop", "--out", solo]),
 			);
-			const { elapsedSeconds, actionTimestamps, actions, ...core } = saved.data;
+			const { elapsedSeconds } = saved.data;
 			assert(Number.isInteger(elapsedSeconds) && elapsedSeconds >= 0);
 			const sizeBytes = (await stat(solo)).size;
 			assert(sizeBytes > 0);
-			assert.deepEqual(core, {
+			assert.deepEqual(saved.data, {
 				path: solo,
 				size: { width: 640, height: 480 },
 				sizeBytes,
+				elapsedSeconds,
 			});
-			assert(Array.isArray(actionTimestamps) && actionTimestamps.length >= 1);
-			assert(
-				Array.isArray(actions) && actions.length === actionTimestamps.length,
-			);
 			assert.deepEqual(saved.attachments, [
 				{ name: "Video", path: solo, contentType: "video/webm" },
 			]);

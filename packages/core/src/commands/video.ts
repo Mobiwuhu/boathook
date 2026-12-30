@@ -235,12 +235,20 @@ export function createVideoState({
 				await nav?.dispose();
 				await cursor?.dispose();
 			}
-			const sourceDuration = await videoDurationSeconds(Bun.file(source));
+			const isMp4 = videoContentType(path) === "video/mp4";
+			const hasExplicitAnnotations =
+				Boolean(current.title) ||
+				current.actionEvents.some(
+					(ev) => ev.kind === "step" || ev.kind === "mark",
+				);
+			const includeActions = isMp4 || hasExplicitAnnotations;
+			const sourceDuration = includeActions
+				? await videoDurationSeconds(Bun.file(source))
+				: undefined;
 			const durationSeconds = sourceDuration ?? Math.max(elapsedMs / 1000, 0.5);
-			const actions = computeActionEntries(
-				current.actionEvents,
-				durationSeconds,
-			);
+			const actions = includeActions
+				? computeActionEntries(current.actionEvents, durationSeconds)
+				: [];
 			const actionTimestamps = actions.map((entry) => entry.t);
 			const result = await exportVideo({
 				source,

@@ -935,4 +935,20 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			setSystemTime();
 		}
 	});
+
+	test("plain WebM stop JSON omits action fields when no --title, --step, or video mark was used", async () => {
+		const obj = mockPage();
+		const { video, run } = setup(undefined, true);
+		expect((await run(["start"], obj.page)).ok).toBe(true);
+		video.recordAction(obj.page, "cmd", "goto");
+		const out = join(directory, "plain-no-meta.webm");
+		const stopRes = (await run(["stop", "--out", out])) as {
+			ok: boolean;
+			data: Record<string, unknown>;
+		};
+		expect(stopRes.ok).toBe(true);
+		expect(stopRes.data).not.toHaveProperty("actionTimestamps");
+		expect(stopRes.data).not.toHaveProperty("actions");
+		expect(stopRes.data).not.toHaveProperty("title");
+	});
 });
