@@ -21,6 +21,7 @@ function install(name: string) {
 		contain: strict !important;
 	`;
 	const root = host.attachShadow({ mode: "closed" });
+	const svgNs = "http://www.w3.org/2000/svg";
 	const pointer = document.createElement("div");
 	pointer.style.cssText = /* i18n-technical: Pointer CSS */ `
 		position: absolute; top: 0; left: 0; box-sizing: content-box;
@@ -32,8 +33,14 @@ function install(name: string) {
 
 	let lastPoint: { x: number; y: number } | undefined;
 	let lastTrail = 0;
+	let glideAnim: Animation | undefined;
+	let glideEnd = 0;
+	let trailSeq = 0;
 
 	function hide() {
+		glideAnim?.cancel();
+		glideAnim = undefined;
+		glideEnd = 0;
 		lastPoint = undefined;
 		lastTrail = 0;
 		host.remove();
@@ -47,19 +54,89 @@ function install(name: string) {
 		size: number,
 		alpha: number,
 		duration: number,
+		delay = 0,
 	) {
 		const half = size / 2;
 		const dot = document.createElement("div");
 		dot.style.cssText = /* i18n-technical: Pointer trail CSS */ `
 			position: absolute; left: ${px}px; top: ${py}px;
 			margin: ${-half}px; width: ${size}px; height: ${size}px;
-			border-radius: 50%; background: #ff3b30;
+			border-radius: 50%; background: #ff3b30; opacity: 0;
 		`;
 		root.prepend(dot);
-		dot.animate(
+		const anim = dot.animate(
 			{ transform: ["scale(1)", "scale(0.35)"], opacity: [alpha, 0] },
-			{ duration, easing: "ease-out" },
-		).onfinish = () => dot.remove();
+			{ duration, delay, easing: "ease-out" },
+		);
+		anim.onfinish = () => dot.remove();
+		anim.oncancel = () => dot.remove();
+	}
+
+	function spawnGlideStreak(
+		x1: number,
+		y1: number,
+		x2: number,
+		y2: number,
+		glideMs: number,
+	) {
+		const len = Math.hypot(x2 - x1, y2 - y1);
+		const pad = 12;
+		const minX = Math.min(x1, x2) - pad;
+		const minY = Math.min(y1, y2) - pad;
+		const w = Math.max(1, Math.abs(x2 - x1) + pad * 2);
+		const h = Math.max(1, Math.abs(y2 - y1) + pad * 2);
+		const gradId = `bh-t-${++trailSeq}`;
+		const svg = document.createElementNS(svgNs, "svg");
+		svg.setAttribute("width", String(w));
+		svg.setAttribute("height", String(h));
+		svg.style.cssText = /* i18n-technical: Pointer streak CSS */ `
+			position: absolute; left: ${minX}px; top: ${minY}px; overflow: visible;
+		`;
+		const defs = document.createElementNS(svgNs, "defs");
+		const grad = document.createElementNS(svgNs, "linearGradient");
+		grad.setAttribute("id", gradId);
+		grad.setAttribute("gradientUnits", "userSpaceOnUse");
+		grad.setAttribute("x1", String(x1 - minX));
+		grad.setAttribute("y1", String(y1 - minY));
+		grad.setAttribute("x2", String(x2 - minX));
+		grad.setAttribute("y2", String(y2 - minY));
+		const s0 = document.createElementNS(svgNs, "stop");
+		s0.setAttribute("offset", "0%");
+		s0.setAttribute("stop-color", "#ff3b30");
+		s0.setAttribute("stop-opacity", "0");
+		const s1 = document.createElementNS(svgNs, "stop");
+		s1.setAttribute("offset", "100%");
+		s1.setAttribute("stop-color", "#ff3b30");
+		s1.setAttribute("stop-opacity", "0.72");
+		grad.append(s0, s1);
+		defs.append(grad);
+		const line = document.createElementNS(svgNs, "line");
+		line.setAttribute("x1", String(x1 - minX));
+		line.setAttribute("y1", String(y1 - minY));
+		line.setAttribute("x2", String(x2 - minX));
+		line.setAttribute("y2", String(y2 - minY));
+		line.setAttribute("stroke", `url(#${gradId})`);
+		line.setAttribute("stroke-width", "5");
+		line.setAttribute("stroke-linecap", "round");
+		line.setAttribute("stroke-dasharray", String(len));
+		line.setAttribute("stroke-dashoffset", String(len));
+		svg.append(defs, line);
+		root.prepend(svg);
+		line.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], {
+			duration: glideMs,
+			easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+			fill: "forwards",
+		});
+		const fade = svg.animate(
+			[
+				{ opacity: 0.9, offset: 0 },
+				{ opacity: 0.78, offset: 0.45 },
+				{ opacity: 0, offset: 1 },
+			],
+			{ duration: glideMs + 340, easing: "ease-out" },
+		);
+		fade.onfinish = () => svg.remove();
+		fade.oncancel = () => svg.remove();
 	}
 
 	function sanitizeLabel(target: EventTarget | null): string | undefined {
@@ -100,30 +177,50 @@ function install(name: string) {
 			if (typeof claim === "function") void claim().catch(() => {});
 		}
 		const { clientX: x, clientY: y } = event;
-		pointer.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 1.18 : 1})`;
+		const scale = event.buttons ? 1.18 : 1;
+		pointer.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
 		if (event.type === "pointermove") {
 			if (lastPoint) {
 				const dx = x - lastPoint.x;
 				const dy = y - lastPoint.y;
 				const dist = Math.hypot(dx, dy);
 				const now = performance.now();
-				if (dist >= 24) {
-					const span = Math.min(dist, 160);
-					const ux = dx / dist;
-					const uy = dy / dist;
-					for (let k = 3; k >= 1; k--) {
-						const offset = (span * k) / 4;
+				if (dist >= 16) {
+					const glideMs = Math.min(260, Math.max(150, Math.round(dist * 0.28)));
+					glideAnim?.cancel();
+					const anim = pointer.animate(
+						[
+							{
+								transform: `translate(${lastPoint.x}px,${lastPoint.y}px) scale(${scale})`,
+							},
+							{ transform: `translate(${x}px,${y}px) scale(${scale})` },
+						],
+						{ duration: glideMs, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+					);
+					glideAnim = anim;
+					glideEnd = now + glideMs;
+					anim.onfinish = () => {
+						if (glideAnim === anim) glideAnim = undefined;
+					};
+					spawnGlideStreak(lastPoint.x, lastPoint.y, x, y, glideMs);
+					const steps = Math.min(5, Math.max(3, Math.round(dist / 90)));
+					for (let i = 1; i <= steps; i++) {
+						const frac = i / (steps + 1);
 						spawnTrail(
-							x - ux * offset,
-							y - uy * offset,
-							9 - k * 1.3,
-							0.52 - k * 0.1,
-							380 - k * 45,
+							lastPoint.x + dx * frac,
+							lastPoint.y + dy * frac,
+							6 + frac * 4.5,
+							0.3 + frac * 0.38,
+							420,
+							Math.round(glideMs * frac * 0.75),
 						);
 					}
 					lastTrail = now;
-				} else if (dist >= 8 && now - lastTrail >= 35) {
-					spawnTrail(lastPoint.x, lastPoint.y, 8, 0.45, 320);
+				} else if (dist >= 6 && now - lastTrail >= 30) {
+					glideAnim?.cancel();
+					glideAnim = undefined;
+					glideEnd = 0;
+					spawnTrail(lastPoint.x, lastPoint.y, 9, 0.55, 360);
 					lastTrail = now;
 				}
 			}
@@ -136,17 +233,22 @@ function install(name: string) {
 			return;
 		}
 		if (event.type !== "pointerdown") return;
+		const remainingGlide = Math.max(0, glideEnd - performance.now());
+		const rippleDelay = Math.min(180, Math.round(remainingGlide * 0.55));
 		const ring = document.createElement("div");
 		ring.style.cssText = /* i18n-technical: Click ripple CSS */ `
 			position: absolute; left: ${x}px; top: ${y}px;
 			margin: -36px; width: 72px; height: 72px; box-sizing: border-box;
 			border: 3px solid #ff3b30; border-radius: 50%; background: #ff3b3048;
+			opacity: 0;
 		`;
 		root.prepend(ring);
-		ring.animate(
+		const ripple = ring.animate(
 			{ transform: ["scale(0.28)", "scale(1)"], opacity: [0.92, 0] },
-			{ duration: 500, easing: "ease-out" },
-		).onfinish = () => ring.remove();
+			{ duration: 500, delay: rippleDelay, easing: "ease-out" },
+		);
+		ripple.onfinish = () => ring.remove();
+		ripple.oncancel = () => ring.remove();
 	}
 	for (const type of [
 		"pointermove",
