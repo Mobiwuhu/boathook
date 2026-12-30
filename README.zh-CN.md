@@ -1088,6 +1088,8 @@ sh test/model/check.sh drop
 
 [软件地图](docs/model.c4)及其[视图](docs/views.c4)展示一条命令如何从 CLI 到达标签页，以及会话存储和插件生命周期。调整组件边界、状态归属或依赖关系前，先更新模型并预览。
 
+打开「动作确认与事件分发」视图（`actionEvents`），可以看到主操作确认后如何生成回执、输出诊断日志和记录步骤。[守护进程](packages/core/src/daemon/execute.ts)在启动时组装接收端。新增的 `actionSinks` 只收到命令名、跟踪 ID 和时间信息。[录制模块](packages/core/src/commands/video.ts)在目标确定后将步骤文案绑定到本次录制。
+
 ```bash
 bun x --bun likec4@1.61.1 validate --max-warnings 0 .
 bun x --bun likec4@1.61.1 start .

@@ -22,6 +22,7 @@ import {
 	PluginDisposalError,
 	type SessionPluginHost,
 } from "../plugins/host.ts";
+import type { ActionSink } from "../runtime/action.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ClientDisconnected, remainingMs } from "../runtime/timeout.ts";
 import { recordFinalEvent, sessionEventData } from "../session/events.ts";
@@ -72,6 +73,7 @@ export type ServerOptions = {
 	navigation?: NavigationPlan;
 	networkRules?: Pick<NetworkRuleStore, "forPlugin">;
 	plugins?: SessionPluginHost;
+	actionSinks?: readonly ActionSink[];
 };
 
 function disposalIssues(error: unknown): ShutdownFailure["issues"] {
@@ -110,7 +112,6 @@ export async function startServer(
 	const startupSignal = options?.startupSignal;
 	const logger = createLogger();
 	const { id: instanceId } = lifecycle.instance;
-	const traceCommand = commandLogger(logger, instanceId);
 	const maxRssMb = Number.parseInt(process.env.BOATHOOK_MAX_RSS_MB ?? "0", 10);
 	let acceptingCommands = false;
 	let idleTimer: IdleTimer | undefined;
@@ -159,6 +160,10 @@ export async function startServer(
 			if (canAcceptCommands()) tabCheckpoint?.schedule();
 		},
 	);
+	const traceCommand = commandLogger(logger, instanceId, [
+		commands.bindVideoAction,
+		...(options?.actionSinks ?? []).map((sink) => () => sink),
+	]);
 	await commands.restore();
 
 	function runMemoryPressureMitigation(allowRefClear: boolean) {
@@ -498,7 +503,8 @@ export async function startServer(
 									run({
 										...execution,
 										noticeDialog,
-										completed: trace.completed,
+										bindAction: (target, effect) =>
+											trace.bindAction({ target, effect, step: request.step }),
 										signal: AbortSignal.any([execution.signal, client.signal]),
 									}),
 								execute,

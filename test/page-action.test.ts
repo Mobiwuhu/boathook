@@ -99,7 +99,7 @@ async function fixture(
 			undefined,
 			timeout,
 			(signal, executionDeadline) =>
-				invoke({ signal, executionDeadline, completed }),
+				invoke({ signal, executionDeadline, bindAction: () => completed }),
 		);
 		try {
 			return await work.result;
@@ -158,7 +158,10 @@ test("a deadline during focus recovery keeps the completed action and skips obse
 			atDeadline = plan.action?.receipt({ ok: false, error: "expired" });
 		};
 		await plan
-			.bind(plan.select())({ signal: controller.signal, completed })
+			.bind(plan.select())({
+				signal: controller.signal,
+				bindAction: () => completed,
+			})
 			.catch((error) => {
 				if (error !== controller.signal.reason) throw error;
 			});

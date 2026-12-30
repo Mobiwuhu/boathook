@@ -1088,6 +1088,8 @@ The [scheduler](packages/core/src/daemon/scheduler.ts) reserves access and waits
 
 The [software map](docs/model.c4) and its [views](docs/views.c4) trace a command from the CLI to a tab, including session storage and plugin lifecycles. Update and preview the model before changing component boundaries, ownership, or dependencies.
 
+Open the `actionEvents` view to follow a confirmed action into the command receipt, diagnostics and recording. The [daemon](packages/core/src/daemon/execute.ts) registers consumers at startup. Additional `actionSinks` receive the command name, trace ID and timing. The [recorder](packages/core/src/commands/video.ts) binds the label to the current recording when the target is known.
+
 ```bash
 bun x --bun likec4@1.61.1 validate --max-warnings 0 .
 bun x --bun likec4@1.61.1 start .

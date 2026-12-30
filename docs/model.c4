@@ -155,7 +155,7 @@ model {
       execution = component '命令运行时' {
         technology 'TypeScript'
         summary '
-          解析输入，在提交时把标签名解析为稳定 ID。
+          解析命令，固定主目标，按选定的执行路径调用页面命令、脚本或插件。
         '
         description '
           页面操作、脚本及插件在主操作成功时确认一次。命令回执独立保留这个结果，即使后续恢复或观察失败。
@@ -165,21 +165,46 @@ model {
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/daemon/commands.ts 'Session and page command dispatch'
         metadata {
           sources [
-            'packages/core/src/daemon/commands.ts', 'packages/core/src/daemon/supervisor.ts', 'packages/core/src/runtime/action.ts', 'packages/core/src/runtime/operation.ts', 'packages/core/src/runtime/timeout.ts', 'packages/core/src/daemon/dialog-replies.ts', 'packages/core/src/daemon/action-result.ts', 'packages/core/src/daemon/observe.ts',
+            'packages/core/src/daemon/commands.ts', 'packages/core/src/daemon/supervisor.ts', 'packages/core/src/runtime/operation.ts', 'packages/core/src/runtime/timeout.ts', 'packages/core/src/daemon/dialog-replies.ts', 'packages/core/src/daemon/observe.ts',
             'packages/core/src/commands/call.ts', 'packages/core/src/commands/prepare.ts', 'packages/plugin-sdk/src/plugin/command.ts'
           ]
         }
       }
 
-      commandLog = component '命令日志' {
-        technology 'TypeScript · LogTape'
-        summary '按请求跟踪命令，独立分发诊断和录像事件。'
+      actionProgress = component '动作确认' {
+        technology 'TypeScript · ActionProgress'
+        summary '每个请求保留一次主操作的成功证据，供回执和事件分发分别使用。'
         description '
-          请求跟踪持有命令名和跟踪 ID。诊断输出独立执行级别过滤和格式化。动作确认后同步通知绑定的录制，业务标注只在录像端可见。输出异常不改变命令回执。
+          页面动作在焦点恢复和弹窗跟随前确认，脚本等待整体返回，插件配置等待提交。失败、确认前取消和重复确认都不发送成功事件。恢复失败时回执仍能说明已完成的操作。
+        '
+        metadata {
+          sources ['packages/core/src/daemon/action-result.ts', 'packages/core/src/runtime/action.ts']
+        }
+      }
+
+      commandResult = component '命令回执' {
+        technology 'TypeScript · IPC'
+        summary '独立返回操作结果和观察状态。即使所有接收端都关闭，也能说明操作是否完成。'
+        metadata {
+          sources ['packages/core/src/ipc/result.ts']
+        }
+      }
+
+      commandLog = component '命令事件分发' {
+        technology 'TypeScript · LogTape'
+        summary '复用请求的跟踪 ID，将动作完成事件同步分发给各个接收端。'
+        description '
+          会话启动时组装接收端，目标确定后为本次动作绑定。共享事件只含命令名、跟踪 ID、开始和完成时间。步骤文案仅由匹配的录制持有。各端独立处理失败，不改变动作结果。
         '
         metadata {
           sources ['packages/core/src/daemon/command-log.ts', 'packages/core/src/runtime/logger.ts']
         }
+      }
+
+      diagnosticLog = component '命令诊断日志' {
+        technology 'LogTape · stderr'
+        summary '按日志级别筛选和格式化，写入会话日志。关闭诊断不影响录像。'
+        description '诊断端只记录实例 ID、跟踪 ID、命令名和动作耗时。守护进程沿用现有文件轮转和离线导出规则。'
       }
 
       observations = component '会话状态查询' {
@@ -284,7 +309,7 @@ model {
         }
       }
 
-      builtins = component 'Built-in commands' {
+      builtins = component '内置命令' {
         technology 'TypeScript · Patchright'
         summary '
           实现页面操作、脚本、诊断和取证。
@@ -324,24 +349,50 @@ model {
         }
       }
 
-      artifacts = component 'Artifact storage' {
-        technology 'TypeScript · filesystem'
-        summary '
-          管理取证文件路径和保留期限。
-        '
+      recording = component '会话录制' {
+        technology 'TypeScript · Screencast'
+        summary '管理录制实例和目标页，接收属于本次录制的动作。'
         description '
-          单次录制在内存中分别保留显式标注和匿名抽帧提示。按录制实例和主目标绑定，停录时封存。推荐帧可合并，步骤逐条保留。导出 MP4 时写入时间轴元数据。
-          为取证命令分配唯一的默认产物路径并应用保留策略。原子替换截图和差异文件，复用像素比较并生成变化图。截图列表、计数与清理共用截图文件类型。会话持有单次录制，绑定目标标签并将帧率交给驱动。浏览器生命周期负责领取和释放录制资源，开录取消后仍会回收迟到的句柄。启用光标时，录制为目标页的各个文档安装临时监听。鼠标所在文档在封闭的 Shadow DOM 内绘制指针和点击波纹，浏览器将其与页面一同捕获。录制只跟踪当前显示指针的框架，切换框架时隐藏旧指针，无需传输坐标。停录、开录失败或中断时移除监听、浮层、页面绑定和后续文档的初始化脚本。Mediabunny 读取轨道尺寸。WebM 直接保存，只有导出 MP4 时才用系统 FFmpeg 转码。成片原子替换目标，导出失败保留 WebM 原片。操作完成后，回执返回写入的文件，调用方也可以指定输出路径。trace view 启动同一可执行文件的独立子进程，在回环地址提供随驱动打包的 Trace Viewer 静态资源和选定的录制文件，服务就绪后返回访问地址与进程号。
+          启动时绑定目标标签和帧率，取消时回收迟到的句柄。页面操作按实际 Page 匹配，会话操作只接受显式步骤。停录后旧接收端不能写入下一次录制。video mark 直接打点，页面加载只产生匿名提示。
+          光标在目标文档的封闭 Shadow DOM 中绘制真实位置、移动轨迹和点击波纹，切换框架时隐藏旧指针。停录、开录失败或中断时移除监听、浮层、页面绑定和初始化脚本。
+        '
+        metadata {
+          sources ['packages/core/src/commands/video.ts', 'packages/core/src/artifacts/video-cursor.ts']
+        }
+      }
+
+      timeline = component '录制时间轴' {
+        technology 'TypeScript · 内存'
+        summary '每次录制独立保留显式步骤和标记。自动提示最多保留 4096 条。'
+        description '以单调时钟计算相对时间。停录时生成步骤列表和推荐帧，合并相邻候选帧时保留全部显式步骤。时间轴不写入会话数据库。'
+        metadata {
+          sources ['packages/core/src/artifacts/video-timeline.ts']
+        }
+      }
+
+      videoExport = component '视频导出' {
+        technology 'Mediabunny · FFmpeg'
+        summary '读取轨道时长和尺寸。WebM 直接保存，MP4 同时写入时间轴。'
+        description '停录回执和 MP4 标签使用同一份快照。WebM 的标注只随 JSON 回执返回。成片原子替换目标，转码失败保留 WebM 原片。'
+        metadata {
+          sources ['packages/core/src/artifacts/video-export.ts']
+        }
+      }
+
+      artifacts = component '取证文件存储' {
+        technology 'TypeScript · filesystem'
+        summary '管理取证文件路径、原子写入和保留期限。'
+        description '
+          为取证命令分配唯一的默认路径，调用方也可以指定输出路径。截图列表、计数和清理共用文件类型。截图和差异文件原子替换，复用像素比较并生成变化图。
+          trace view 启动同一可执行文件的独立子进程，在回环地址提供随驱动打包的 Trace Viewer 静态资源和选定的录制文件，服务就绪后返回访问地址与进程号。
         '
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/artifacts/store.ts 'Artifact paths and retention'
         link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/trace.ts 'Trace artifact client'
-        link https://github.com/Mobiwuhu/boathook/blob/main/packages/core/src/commands/video.ts 'Video artifact client'
         metadata {
           sources [
             'packages/core/src/artifacts/store.ts', 'packages/core/src/artifacts/visual-diff.ts',
             'packages/core/src/artifacts/annotation.ts', 'packages/core/src/commands/trace.ts',
-            'packages/core/src/commands/video.ts', 'packages/core/src/artifacts/video-cursor.ts',
-            'packages/core/src/artifacts/video-export.ts', 'packages/core/src/artifacts/video-timeline.ts', 'packages/core/src/artifacts/trace-viewer.ts'
+            'packages/core/src/artifacts/trace-viewer.ts'
           ]
         }
       }
@@ -609,8 +660,16 @@ model {
 
   boathook.daemon.tabs -> boathook.daemon.diagnostics '为每页创建并释放诊断历史'
   boathook.daemon.execution -> boathook.daemon.diagnostics '接入页面事件和动作观察'
-  boathook.daemon.execution -> boathook.daemon.commandLog '报告命令阶段和已确认的动作'
-  boathook.daemon.commandLog -> boathook.daemon.artifacts '通知本次录制'
+  boathook.daemon.execution -> boathook.daemon.commandLog '报告命令阶段'
+  boathook.daemon.execution -> boathook.daemon.actionProgress '确认主操作'
+  boathook.daemon.actionProgress -> boathook.daemon.commandResult '保留操作结果'
+  boathook.daemon.actionProgress -> boathook.daemon.commandLog '仅在成功时通知一次'
+  boathook.daemon.commandLog -> boathook.daemon.diagnosticLog '按级别输出耗时'
+  boathook.daemon.commandLog -> boathook.daemon.recording '通知已绑定的录制'
+  boathook.daemon.builtins -> boathook.daemon.recording '开录、打点和停录'
+  boathook.daemon.recording -> boathook.daemon.timeline '追加步骤和自动提示'
+  boathook.daemon.recording -> boathook.daemon.videoExport '停录时交付原片和快照'
+  boathook.daemon.videoExport -> boathook.daemon.artifacts '原子写入成片'
   boathook.daemon.builtins -> boathook.daemon.diagnostics '按页读取和清空诊断记录'
 
   boathook.daemon.tabs -> boathook.daemon.page-input '为实际 Page 管理等待和清理' {

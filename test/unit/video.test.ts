@@ -790,7 +790,7 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 		const step = "中文 #;=\\".repeat(20);
 		const event = completed("click", performance.now());
 		for (let i = 0; i < 4800; i++)
-			video.bindAction(obj.page, step + String(i))?.(event);
+			video.bindAction({ target: obj.page, step: step + String(i) })?.(event);
 		const out = join(directory, "long.mp4");
 		const result = await run(["stop", "--out", out]);
 		expect(result.ok).toBe(true);
@@ -890,8 +890,12 @@ describe("video timeline", () => {
 			const { video, run } = setup(undefined, true);
 			const { page } = mockPage();
 			await video.start(page);
-			video.bindAction(page, "Open")?.(completed("click", 1010, 1050));
-			video.bindAction(page, "Close")?.(completed("click", 1080, 1100));
+			video.bindAction({ target: page, step: "Open" })?.(
+				completed("click", 1010, 1050),
+			);
+			video.bindAction({ target: page, step: "Close" })?.(
+				completed("click", 1080, 1100),
+			);
 			clock.mockReturnValue(1140);
 			for (let i = 0; i < 2; i++) {
 				expect(await run(["mark", "Checked"])).toMatchObject({
@@ -899,7 +903,9 @@ describe("video timeline", () => {
 					data: { t: 0.14, label: "Checked" },
 				});
 			}
-			video.bindAction("session", "Save")?.(completed("plugin", 2200, 3100));
+			video.bindAction({ target: "session", step: "Save" })?.(
+				completed("plugin", 2200, 3100),
+			);
 			clock.mockReturnValue(5000);
 			expect(await run(["stop"])).toMatchObject({
 				ok: true,
@@ -919,22 +925,54 @@ describe("video timeline", () => {
 		}
 	});
 
+	test("only activation and change on the recorded page produce automatic hints", async () => {
+		const { video, run } = setup(undefined, true);
+		const { page: target } = mockPage();
+		await video.start(target);
+		for (const effect of ["read", "wait", "invalidate", undefined] as const)
+			expect(video.bindAction({ target, effect })).toBeUndefined();
+		expect(
+			video.bindAction({ target: "session", effect: "change" }),
+		).toBeUndefined();
+		expect(
+			video.bindAction({ target: mockPage().page, effect: "activate" }),
+		).toBeUndefined();
+		const at = performance.now();
+		video.bindAction({ target, effect: "activate" })?.(completed("click", at));
+		video.bindAction({ target, effect: "change" })?.(completed("fill", at));
+		video.bindAction({ target, effect: "wait", step: "Ready" })?.(
+			completed("wait", at + 1),
+		);
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: {
+				actions: [
+					{ kind: "cmd", label: "click" },
+					{ kind: "cmd", label: "fill" },
+					{ kind: "step", label: "Ready" },
+				],
+			},
+		});
+	});
+
 	test("only accepts the bound recording until stop, even when the same page records again", async () => {
 		const { video, run } = setup(undefined, true);
 		const { page, emitLoad } = mockPage();
 		const event = completed("click", performance.now());
-		expect(video.bindAction(page, "before")).toBeUndefined();
+		expect(video.bindAction({ target: page, step: "before" })).toBeUndefined();
 		await video.start(page, undefined, { title: "first" });
-		expect(video.bindAction(mockPage().page, "other")).toBeUndefined();
-		expect(video.bindAction("session", undefined, true)).toBeUndefined();
-		expect(video.bindAction(page)).toBeUndefined();
-		const late = video.bindAction(page, "late");
+		expect(
+			video.bindAction({ target: mockPage().page, step: "other" }),
+		).toBeUndefined();
+		const late = video.bindAction({ target: page, step: "late" });
 		expect(late).toBeDefined();
 		const stopping = video.finish(page);
 		late?.(event);
 		emitLoad();
 		expect(video.markAction("too late")).toBeUndefined();
-		expect(video.bindAction(page, "stopping")).toBeUndefined();
+		expect(
+			video.bindAction({ target: page, step: "stopping" }),
+		).toBeUndefined();
 		expect(await stopping).toMatchObject({
 			timeline: { actions: [], actionTimestamps: [] },
 		});
@@ -950,7 +988,7 @@ describe("video timeline", () => {
 		const { video, run } = setup(undefined, true);
 		const { page } = mockPage();
 		await video.start(page);
-		const sink = video.bindAction(page, "test");
+		const sink = video.bindAction({ target: page, step: "test" });
 		sink?.({
 			...completed("click", 0),
 			get completedAt(): number {
@@ -962,11 +1000,9 @@ describe("video timeline", () => {
 			data: { timelineIncomplete: true },
 		});
 		await video.start(page);
-		video.bindAction(
-			page,
-			undefined,
-			true,
-		)?.(completed("click", performance.now()));
+		video.bindAction({ target: page, effect: "activate" })?.(
+			completed("click", performance.now()),
+		);
 		const result = await run(["stop"]);
 		expect(result.ok).toBe(true);
 		expect(result).not.toHaveProperty("data.timelineIncomplete");
@@ -982,7 +1018,9 @@ describe("video timeline", () => {
 		expect(
 			(await run(["stop", "--out", join(directory, "preflight.mp4")])).ok,
 		).toBe(false);
-		video.bindAction(page, "saved")?.(completed("plugin", performance.now()));
+		video.bindAction({ target: page, step: "saved" })?.(
+			completed("plugin", performance.now()),
+		);
 		expect(await run(["stop"])).toMatchObject({
 			ok: true,
 			data: { actions: [expect.objectContaining({ label: "saved" })] },

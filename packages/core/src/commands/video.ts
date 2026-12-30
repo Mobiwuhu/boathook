@@ -29,6 +29,7 @@ import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
 import type { ActionSink } from "../runtime/action.ts";
+import type { ActionContext } from "./definitions/definition.ts";
 
 export const videoUsage = t("commands.video.sessionNameTabTabVideoStart");
 
@@ -139,14 +140,16 @@ export function createVideoState({
 		return recording?.confirmed && !recording.finishing ? recording : undefined;
 	}
 
-	function bindAction(
-		target: Page | "session",
-		step?: string,
-		automatic = false,
-	): ActionSink | undefined {
+	function bindAction({
+		target,
+		step,
+		effect,
+	}: ActionContext): ActionSink | undefined {
 		const current = active();
 		if (!current || (target !== "session" && target !== current.page)) return;
-		if (!step && (!automatic || target === "session")) return;
+		const automatic =
+			target !== "session" && (effect === "activate" || effect === "change");
+		if (!step && !automatic) return;
 		return (event) => {
 			if (active() === current) current.timeline.confirm(event, step);
 		};

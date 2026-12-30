@@ -18,7 +18,7 @@ views {
     include
       boathook.daemon.socket,
       boathook.daemon.execution,
-      boathook.daemon.commandLog,
+      boathook.daemon.commandLog with { navigateTo actionEvents },
       boathook.daemon.builtins,
       boathook.daemon.scripts,
       boathook.daemon.interception,
@@ -39,6 +39,17 @@ views {
       opacity 12%
     }
     autoLayout TopBottom 52 58
+  }
+
+  view actionEvents of boathook.daemon {
+    title 'boathook · 动作确认与事件分发'
+    description '页面命令、脚本和插件各自确认主操作。命令回执直接使用确认结果。日志级别只影响诊断输出。录制在内存中收集步骤，停录时把时间轴快照交给回执和视频导出。'
+    include boathook.daemon.execution with { navigateTo index },
+      boathook.daemon.actionProgress, boathook.daemon.commandResult,
+      boathook.daemon.commandLog, boathook.daemon.diagnosticLog, boathook.daemon.recording,
+      boathook.daemon.timeline, boathook.daemon.videoExport, boathook.daemon.artifacts
+    exclude boathook.daemon.execution -> boathook.daemon.commandLog
+    autoLayout TopBottom 56 56
   }
 
   view configuration of boathook {

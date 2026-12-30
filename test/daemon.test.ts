@@ -15,6 +15,7 @@ import {
 	type Response,
 	shutdownCommand,
 } from "../packages/core/src/ipc/protocol.ts";
+import type { ActionCompleted } from "../packages/core/src/runtime/action.ts";
 import { createUsageClock } from "../packages/core/src/session/usage.ts";
 import { sessionStore } from "../packages/core/src/storage/index.ts";
 import { displayFixture } from "./support/display.ts";
@@ -296,6 +297,68 @@ function sendOversizedRequest(socketPath: string): Promise<void> {
 }
 
 describe("daemon server", () => {
+	test("a session can count actions alongside a recording without seeing private step labels", async () => {
+		const config = testPaths();
+		const page = mockPage({
+			screencast: {
+				start: async ({ path }: { path: string }) => ({
+					dispose: async () => {
+						await Bun.write(path, "capture");
+					},
+				}),
+			},
+		});
+		const events: ActionCompleted[] = [];
+		const { shutdown } = await startServer(
+			mockDeps(page),
+			config,
+			async () => {},
+			{
+				actionSinks: [
+					() => {
+						throw new Error("unavailable");
+					},
+					(event) => {
+						events.push(event);
+					},
+				],
+			},
+		);
+		const video = (...args: string[]) =>
+			sendRawRequest(config.socketPath, { cmd: "video", args, json: true });
+		try {
+			expect(await video("start", "--size", "640x480")).toMatchObject({
+				ok: true,
+			});
+			expect(
+				await sendRawRequest(config.socketPath, {
+					cmd: "title",
+					step: "private",
+				}),
+			).toEqual({ ok: true, data: "Mock Title" });
+			expect(
+				await video("stop", "--out", join(config.dir, "sample.webm")),
+			).toMatchObject({
+				ok: true,
+				data: { actions: [{ kind: "step", label: "private" }] },
+			});
+			expect(await sendCommand(config.socketPath, "title")).toMatchObject({
+				ok: true,
+			});
+			expect(events).toEqual(
+				[0, 1].map(() => ({
+					cmd: "title",
+					traceId: expect.any(String),
+					startedAt: expect.any(Number),
+					completedAt: expect.any(Number),
+				})),
+			);
+			expect(events[0]?.traceId).not.toBe(events[1]?.traceId);
+		} finally {
+			await shutdown();
+		}
+	});
+
 	test.each([
 		[{ snapshotId: "s-outdated" }, "STALE_REF"],
 		[{ tab: "t-missing" }, "TAB_GONE"],

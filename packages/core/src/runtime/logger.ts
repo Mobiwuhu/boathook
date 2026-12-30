@@ -3,6 +3,7 @@ import {
 	configureSync,
 	getLogger,
 	type LogRecord,
+	type Sink,
 	withConfigSync,
 	withFilter,
 } from "@logtape/logtape";
@@ -70,20 +71,19 @@ function configureLogging() {
 		event(
 			name: string,
 			properties: Record<string, unknown>,
-			sink?: () => void,
+			receivers: readonly (() => void)[],
 		) {
 			const emit = () => events.debug(name, properties);
-			if (!sink) return emit();
-			// Scope the private receiver to one synchronous event, never to an entire command.
+			if (!receivers.length) return emit();
+			// Give each receiver its own LogTape sink and scope it to this emission.
+			const sinks: Record<string, Sink> = { diagnostic };
+			for (const [index, receive] of receivers.entries())
+				sinks[`receiver${index}`] = receive;
 			withConfigSync(
 				{
-					sinks: { diagnostic, receiver: sink },
+					sinks,
 					loggers: [
-						{
-							category,
-							lowestLevel: "debug",
-							sinks: ["diagnostic", "receiver"],
-						},
+						{ category, lowestLevel: "debug", sinks: Object.keys(sinks) },
 					],
 				},
 				emit,

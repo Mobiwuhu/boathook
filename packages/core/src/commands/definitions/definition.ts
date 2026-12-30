@@ -104,6 +104,13 @@ export type PageBehavior =
 	| { effect: "change"; inputUse?: InputUse }
 	| { effect: "invalidate"; inputUse?: "unheld" };
 
+// Only used to bind an action. A page handle and step label never enter the shared event.
+export type ActionContext = Readonly<{
+	target: Page | "session";
+	effect?: PageBehavior["effect"];
+	step?: string;
+}>;
+
 export const readPage = { effect: "read" } as const;
 export const changePage = { effect: "change" } as const;
 export const inputAction = (inputUse: InputUse): PageBehavior => ({

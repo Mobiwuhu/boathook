@@ -9,12 +9,14 @@ function sample(level: string, format: string, fail: boolean = false) {
 	const program = `
     import { commandLogger } from ${JSON.stringify(import.meta.resolve("../../packages/core/src/daemon/command-log.ts"))};
     import { createLogger } from ${JSON.stringify(import.meta.resolve("../../packages/core/src/runtime/logger.ts"))};
-    const command = commandLogger(createLogger(), "instance");
+    const steps = [];
+    const command = commandLogger(createLogger(), "instance", [
+      ({step}) => event => steps.push({ ...event, step }),
+    ]);
     const trace = command("click");
     const end = trace.start();
     if (${fail}) process.stderr.write = () => { throw new Error("sink failure") };
-    const steps = [];
-    trace.completed(${JSON.stringify(timing)}, event => steps.push({ ...event, step: "video-only" }));
+    trace.bindAction({target: "session", step: "video-only"})(${JSON.stringify(timing)});
     const response = end({ ok: false, error: "recovery failed" });
     console.log(JSON.stringify({steps, response}));
   `;
@@ -69,16 +71,55 @@ describe("command log outputs", () => {
 			sample("debug", format, true);
 		});
 	}
-	test("a broken recording sink cannot change the receipt or expose plugin identifiers", () => {
-		const trace = commandLogger(createLogger(), "instance")("example:secret");
+	test("failed bindings and failed writes cannot block other sinks or change the receipt", () => {
+		const received: unknown[] = [];
+		const trace = commandLogger(createLogger(), "instance", [
+			() => {
+				throw new Error("binding failed");
+			},
+			() => undefined,
+			() => (event) => {
+				Object.assign(event, { cmd: "changed" });
+			},
+			() => () => {
+				throw new Error("private");
+			},
+			() => (event) => {
+				received.push(event);
+			},
+		])("example:secret");
 		const end = trace.start();
-		let name: string | undefined;
-		trace.completed(timing, (event) => {
-			name = event.cmd;
-			throw new Error("private");
-		});
-		expect(name).toBe("plugin");
+		trace.bindAction({ target: "session", step: "private" })(timing);
+		expect(received).toEqual([
+			{ ...timing, cmd: "plugin", traceId: expect.any(String) },
+		]);
 		const response = { ok: true as const, data: "sent" };
 		expect(end(response)).toBe(response);
+	});
+
+	test("interleaved requests retain their own binding and trace", () => {
+		const steps: string[] = [];
+		const counts = new Set<string>();
+		const command = commandLogger(createLogger(), "instance", [
+			({ step }) =>
+				step
+					? (event) => {
+							steps.push(`${event.cmd}/${step}`);
+						}
+					: undefined,
+			() => (event) => {
+				counts.add(event.traceId);
+			},
+		]);
+		const a = command("click").bindAction({ target: "session", step: "first" });
+		const b = command("title").bindAction({
+			target: "session",
+			step: "second",
+		});
+		b(timing);
+		command("wait").bindAction({ target: "session" })(timing);
+		a(timing);
+		expect(steps).toEqual(["title/second", "click/first"]);
+		expect(counts.size).toBe(3);
 	});
 });

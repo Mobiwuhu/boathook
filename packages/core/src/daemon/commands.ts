@@ -34,7 +34,7 @@ import {
 	type WireRequest,
 } from "../ipc/protocol.ts";
 import { errorResponse, jsonResponse, type Response } from "../ipc/result.ts";
-import type { ActionSink, ActionTiming } from "../runtime/action.ts";
+import type { ActionTiming } from "../runtime/action.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { remainingMs, waitForResult } from "../runtime/timeout.ts";
 import { ActionProgress, completedAction } from "./action-result.ts";
@@ -46,7 +46,10 @@ import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
 	noticeDialog?: DialogNotice;
-	completed?: (timing: ActionTiming, sink?: ActionSink) => void;
+	bindAction?: (
+		target: Page | "session",
+		effect?: PageBehavior["effect"],
+	) => (timing: ActionTiming) => void;
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
@@ -204,17 +207,16 @@ export function createSessionCommands(
 	}
 
 	function beginAction(
-		{ completed, signal }: CommandExecution,
+		{ bindAction, signal }: CommandExecution,
 		action: ActionProgress,
 		target: Page | "session",
-		step?: string,
-		automatic = false,
+		effect?: PageBehavior["effect"],
 	) {
-		const sink = videos.bindAction(target, step, automatic);
+		const completed = bindAction?.(target, effect);
 		action.start();
 		return (value: Response) => {
 			const timing = action.confirm(value, signal);
-			if (timing) completed?.(timing, sink);
+			if (timing) completed?.(timing);
 			return value;
 		};
 	}
@@ -254,9 +256,7 @@ export function createSessionCommands(
 									execution,
 									action,
 									invocation.page,
-									request.step,
-									definition.effect === "activate" ||
-										definition.effect === "change",
+									definition.effect,
 								);
 								// Focus recovery and popup adoption can outlive a successful input.
 								const act = async () => confirm(await run(invocation));
@@ -550,7 +550,6 @@ export function createSessionCommands(
 						execution,
 						action,
 						tab ? browser.expose(tabs.page(tab)) : "session",
-						pinned.step,
 					);
 					return confirm(await prepared.run(invocation));
 				},
@@ -639,12 +638,7 @@ export function createSessionCommands(
 			return {
 				run: (execution) => {
 					checkBudget(execution);
-					const confirm = beginAction(
-						execution,
-						action,
-						"session",
-						pinned.step,
-					);
+					const confirm = beginAction(execution, action, "session");
 					return browser.run(context, execution, async (signal) =>
 						confirm(
 							await plugin.run({
@@ -666,7 +660,7 @@ export function createSessionCommands(
 					{ ...execution, signal },
 					true,
 					({ page: target }) => {
-						const confirm = beginAction(execution, action, target, pinned.step);
+						const confirm = beginAction(execution, action, target);
 						return browser.withPageDispatch(
 							() => {
 								tab.identity.refs.snapshotId = undefined;
@@ -698,7 +692,7 @@ export function createSessionCommands(
 				checkBudget(execution);
 				const scoped = async (current: CommandExecution) => {
 					if (prepared.inspection)
-						return run({ ...current, completed: undefined });
+						return run({ ...current, bindAction: undefined });
 					options?.markUsed?.();
 					try {
 						return await run(current);
@@ -763,6 +757,7 @@ export function createSessionCommands(
 	}
 	return {
 		replies,
+		bindVideoAction: videos.bindAction,
 		plan,
 		decode,
 		async restore() {
