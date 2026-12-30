@@ -56,12 +56,9 @@ function install(name: string) {
 	function paint(event: PointerEvent) {
 		if (!event.isTrusted || event.pointerType !== "mouse") return;
 		if (event.type === "pointerout") {
-			// Chrome can route the first move over a child to its iframe element.
-			if (
-				!event.relatedTarget ||
-				event.relatedTarget instanceof HTMLIFrameElement
-			)
-				hide();
+			// Chrome may retarget a scaled viewport hit test to an iframe without
+			// moving the mouse. The child claims the pointer on its first real event.
+			if (!event.relatedTarget) hide();
 			return;
 		}
 		if (!host.isConnected) {

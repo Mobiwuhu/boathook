@@ -125,12 +125,27 @@ export async function checkImages({
 		await cli("mouse", "move", "280", "140");
 		await capture("cursor.png");
 		assert.deepEqual(pixel(await png("cursor.png"), 560, 280), [255, 59, 48]);
+		// Re-hit-test a resized frame. It contains (140,70) at its edge, but
+		// the pointer is still outside it at CSS (280,140) in this DPR 2 viewport.
+		await cli("eval", "document.querySelector('#child').style.width='161px'");
+		await capture("cursor-reflow.png");
+		assert.deepEqual(
+			pixel(await png("cursor-reflow.png"), 560, 280),
+			[255, 59, 48],
+		);
 		assert.deepEqual(await controls(), before);
 		await cli("mouse", "move", "93", "82");
 		await capture("cursor-child.png");
 		const inChild = await png("cursor-child.png");
 		assert.deepEqual(pixel(inChild, 560, 280), [52, 86, 120]);
 		assert.deepEqual(pixel(inChild, 186, 164), [255, 59, 48]);
+		// Returning to the parent must clear the child and keep the parent visible.
+		await cli("mouse", "move", "280", "140");
+		await capture("cursor-return.png");
+		const returned = await png("cursor-return.png");
+		assert.deepEqual(pixel(returned, 186, 164), [195, 175, 150]);
+		assert.deepEqual(pixel(returned, 560, 280), [255, 59, 48]);
+		await cli("mouse", "move", "93", "82");
 		const saved = await data("video", "stop");
 		assert.ok(saved.sizeBytes > 0);
 		await capture("cursor-stopped.png");
@@ -141,6 +156,7 @@ export async function checkImages({
 		console.log(
 			"PASS: the recording pointer follows the mouse into a frame, leaves controls unchanged and disappears on stop",
 		);
+		await cli("eval", "document.querySelector('#child').style.width=''");
 		assert.equal(
 			await cli(
 				"eval",
