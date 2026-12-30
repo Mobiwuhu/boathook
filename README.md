@@ -12,7 +12,7 @@
 
 ## Quick start
 
-Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing and FFmpeg. The CLI includes a package manager for plugins.
+Install the [latest release](https://github.com/Mobiwuhu/boathook/releases/latest) on Linux x86-64 or macOS (Apple Silicon or Intel). The installer downloads Chrome for Testing; FFmpeg is included in the release. The CLI includes a package manager for plugins.
 
 ```bash
 bash -o pipefail -c '
@@ -88,7 +88,7 @@ boathook --session qa title
 
 Tabs share sign-in state and plugins. Commands on different tabs can run in parallel. Commands on the same tab run in order through cleanup. Scripts, changes to the tab list or selection, and shared configuration updates reserve the session.
 
-`a11y headings`, `a11y coverage`, `a11y tree` and `seo` without a URL run on the selected tab. Keyboard traversal and `seo URL` still reserve the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
+`a11y audit` and `seo` without a URL run on the selected tab. `seo URL` reserves the session. `video status` reads the last confirmed recording state. Screenshot, trace, video and VRT inventories read the files visible at the time of the query. These status and inventory queries skip the browser queue.
 
 ### Control background tabs
 
@@ -329,7 +329,7 @@ Use `video start --size 640x480` to set the frame size and `--fps 6` to record a
 
 Use `video start --cursor` to show a white pointer and blue click ripples. The recorded tab draws a temporary, non-interactive overlay. It appears in both the video and screenshots taken while recording, stays out of accessibility snapshots, and disappears when recording stops. WebM recordings with or without the pointer need no system FFmpeg.
 
-For MP4, start the session with `ffmpeg` (including libx264) on PATH or set `BOATHOOK_FFMPEG` to its executable. If the executable is missing, the recording stays active so you can save it as WebM. If encoding fails after recording stops, the error gives the original WebM path and the destination stays untouched.
+The release includes FFmpeg with libx264 for MP4 export; the same executable also records WebM. Set `BOATHOOK_FFMPEG` before starting a session to select another encoder. Source checkouts use `ffmpeg` from PATH. If the executable is missing, the recording stays active so you can save it as WebM. If encoding fails after recording stops, the error gives the original WebM path and the destination stays untouched.
 
 Use `--annotate` to label elements from a fresh interactive snapshot. The JSON receipt maps each printed number to its element ref and includes the matching `snapshotId`. Crops apply the selected frame. Main-page markers use the snapshot’s rounded CSS pixel bounds. For elements inside frames, boathook asks the driver for bounds relative to the main page. The encoded image reflects the device pixel ratio.
 
@@ -756,10 +756,12 @@ The [GitHub Action](.github/actions/boathook/action.yml) accepts `args` as a JSO
 
 ```bash
 boathook --session qa a11y audit main --standard wcag2aa
-boathook --session qa a11y headings
+boathook --json --session qa --tab checkout a11y audit
 boathook --session qa screenshot take
 boathook --session qa screenshot list
 ```
+
+The audit runs axe-core on the selected tab and same-origin iframes. Cross-origin iframes and other tabs are not checked. JSON reports `coverage.crossOriginFrames` as `not-checked`, and text output includes the same limitation. WCAG standards include the lower conformance levels of that version. JSON returns `violations` and `incomplete` separately, with rule details, affected `nodes`, selectors in `target`, HTML and explanations; `summary.incomplete` counts rules requiring manual review. Text output also marks those rules for review. These are automated checks, not proof of WCAG conformance or keyboard usability.
 
 ### Copy, paste, and upload files
 
@@ -844,7 +846,7 @@ When updating scripts from v9.5.0, check the following fields.
 - Read `title`, `url`, `html` and `text` from the matching keys in `data`. Both HTML modes use `data.html`. HTML and rendered text, including the `find` text action, set `data.truncated` when the content exceeds 50,000 UTF-16 code units. A cut never splits a surrogate pair. Scripts and plugins can return their own values.
 - On `ok: false`, branch on `error.code` and the process exit status. A failed assertion can also return `data`. Read `data.failCount` for `vrt check`. For `assert`, read `passed`, `expected` and `actual`. A mismatch has `error.details.reason = "MISMATCH"`. If the read failed, `actual` is `null` and the reason identifies the error. Page text checks report the search string in `text` and compare booleans. Element text checks compare all the text and only truncate the reported `actual`.
 - For `api-assert`, read `kind`, `passed`, `expected` and `actual` in `data.assertions[]`. `error.details.failedAssertions` lists zero-based indexes. Timing uses milliseconds and size uses bytes. A missing header gives `null`, an empty one gives `""`. Body substring tests compare booleans. An unreadable body gives `actual: null` and `reason: "BODY_UNAVAILABLE"`. Schema checks include up to three issues with codes and path segments, plus `issueCount` and `truncated` for a parsed body.
-- Use `seo` check IDs (`category` and `name`), `a11y headings` issue codes and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. Heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
+- Use `seo` check IDs (`category` and `name`), `a11y audit` rule IDs and the `benchmark` target fields (`metric`, `operator`, `thresholdMs`, `exclude`) in either language. SEO heading previews indicate clipping with `truncated`. For a pending template, `draft.resume` uses the same command syntax in both languages. If `template save` succeeds but cleanup fails, `data.warnings[]` identifies the `loginSession` and the code `LOGIN_CLEANUP_FAILED`. Inspect that session before taking further action.
 
 Local, browser and plugin commands share one option syntax. Use the long name shown in help, such as `--http-only`, or its field name `--httpOnly`. Boolean options accept `--interactive`, `--interactive=true`, `--interactive=false` and `--no-interactive`. An explicitly declared `--no-` option takes precedence. Only list options can repeat, even across aliases. On commands that accept `--`, everything after it is literal data.
 
@@ -1084,3 +1086,4 @@ After CI passes on `main`, the [release workflow](.github/workflows/release.yml)
 ## License
 
 boathook is distributed under the [MIT License](LICENSE).
+The bundled FFmpeg is a separate program distributed under GPL-2.0-or-later. Its licenses and a link to its exact sources and build script are included under `licenses/ffmpeg/`. The source archive is a separate asset in the same [GitHub release](https://github.com/Mobiwuhu/boathook/releases).

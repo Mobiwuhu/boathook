@@ -91,7 +91,9 @@ function fixture(workflow: "ci" | "benchmarks" = "ci") {
 			)?.[1];
 			const skip =
 				(prefix && !shard.startsWith(prefix)) ||
-				(condition.includes("github.job") && id !== "linux") ||
+				(condition.includes("github.job == 'linux'") && id !== "linux") ||
+				(condition.includes("github.job != 'linux-arm'") &&
+					id === "linux-arm") ||
 				(condition.includes("runner.os") &&
 					!condition.includes(os.startsWith("macos") ? "macOS" : "Linux"));
 			return {

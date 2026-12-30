@@ -13,6 +13,16 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			);
 		},
 	});
+	const crossSite = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch() {
+			return new Response(
+				'<!doctype html><html lang="en"><title>Cross</title><main><h1>Cross</h1><button id="cross-frame-button"></button></main></html>',
+				{ headers: { "Content-Type": "text/html" } },
+			);
+		},
+	});
 	const page = new URL("/fixture", site.url).href;
 	const scope = ["--json", "--session", name];
 	const data = async (...args: string[]) =>
@@ -108,19 +118,42 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 		assert.match(plain.err, /FAIL: element-count "button" 2/);
 		assert.match(plain.err, /count is 1, expected 2/);
 		await data("focus", "#email");
-		assert.equal((await data("a11y", "headings")).headings[0].text, "Welcome");
-		assert.equal((await data("a11y", "coverage")).interactive.total, 2);
-		assert.equal((await data("a11y", "tree")).role, "WebArea");
-		assert.equal((await data("a11y", "tab-order")).totalFocusable, 2);
+		await data(
+			"eval",
+			`document.querySelector("main").insertAdjacentHTML("beforeend", '<button id="audit-button"></button><img id="audit-image" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAABAAEAAAIBRAA7"><input id="audit-input"><p id="audit-contrast" style="color:#aaa;background:white">Low contrast</p><p id="audit-review" style="color:#aaa;background-image:linear-gradient(white,#ddd)">Review contrast</p>'); true`,
+		);
+		const audit = await data("a11y", "audit", "main", "--standard", "wcag2aa");
+		for (const [id, target] of [
+			["button-name", "#audit-button"],
+			["image-alt", "#audit-image"],
+			["label", "#audit-input"],
+			["color-contrast", "#audit-contrast"],
+		] as const) {
+			const finding = audit.violations.find(
+				(entry: { id: string }) => entry.id === id,
+			);
+			assert(finding, id);
+			assert(
+				finding.nodes.some((node: { target: string[] }) =>
+					node.target.includes(target),
+				),
+				target,
+			);
+		}
+		assert(
+			audit.incomplete.some(
+				(entry: { id: string }) => entry.id === "color-contrast",
+			),
+		);
+		assert.equal(audit.summary.incomplete, audit.incomplete.length);
+		assert.deepEqual(audit.coverage, { crossOriginFrames: "not-checked" });
+		assert.match(
+			await run("--session", name, "a11y", "audit"),
+			/manual review/i,
+		);
 		assert.equal(
 			(await data("eval", "document.activeElement.id")).text,
 			"email",
-		);
-		assert(
-			Array.isArray(
-				(await data("a11y", "audit", "main", "--standard", "wcag2aa"))
-					.violations,
-			),
 		);
 		// Different preview sizes must preserve complete Unicode characters.
 		const prefix = "x".repeat(79);
@@ -128,9 +161,6 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 			"eval",
 			`document.querySelector("h1").innerText="x".repeat(79)+"🙂"+"y".repeat(18)+"🙂tail"; true`,
 		);
-		assert.deepEqual((await data("a11y", "headings")).headings, [
-			{ level: 1, text: prefix, truncated: true },
-		]);
 		assert.deepEqual(
 			(await data("seo", "--check", "headings")).checks[0].value,
 			{ count: 1, text: `${prefix}🙂${"y".repeat(18)}`, truncated: true },
@@ -138,14 +168,52 @@ export async function checkConditions({ run, command, sessions }: Harness) {
 		for (const args of [
 			["a11y"],
 			["a11y", "@e1"],
-			["a11y", "headings", "--standard", "wcag2aa"],
 			["assert", "visible", "h1", "extra"],
 		])
 			assert.equal((await command([...scope, ...args])).code, 2);
+		await data(
+			"eval",
+			`(async () => {
+			const same = document.createElement("iframe");
+			same.title = "Same origin";
+			same.srcdoc = '<!doctype html><html lang="en"><title>Same</title><main><h1>Same</h1><button id="same-frame-button"></button></main></html>';
+			const cross = document.createElement("iframe");
+			cross.title = "Cross origin";
+			cross.src = ${JSON.stringify(crossSite.url.href)};
+			await Promise.all([same, cross].map(frame => new Promise(resolve => {frame.onload = resolve; document.body.append(frame)})));
+			return true;
+		})()`,
+		);
+		const framesAudit = await data("a11y", "audit", "--standard", "wcag2aa");
+		const targets = JSON.stringify(framesAudit.violations);
+		assert(targets.includes("same-frame-button"));
+		assert(!targets.includes("cross-frame-button"));
+		assert.deepEqual(framesAudit.coverage, {
+			crossOriginFrames: "not-checked",
+		});
+		const [first] = await data("tab", "list");
+		await run("--session", name, "tab", "new", page);
+		const [, second] = await data("tab", "list");
+		const auditTab = async (tabId: string) =>
+			JSON.parse(await run(...scope, "--tab", tabId, "a11y", "audit", "main"))
+				.data;
+		const firstAudit = await auditTab(first.tabId);
+		const secondAudit = await auditTab(second.tabId);
+		assert(
+			firstAudit.violations.some(
+				(rule: { id: string }) => rule.id === "image-alt",
+			),
+		);
+		assert(
+			!secondAudit.violations.some(
+				(rule: { id: string }) => rule.id === "image-alt",
+			),
+		);
 		console.log(
-			"PASS: eight assertion conditions and five accessibility views use named CLI inputs and restore focus",
+			"PASS: eight assertion conditions and tab-scoped accessibility audit expose violations and manual review",
 		);
 	} finally {
+		crossSite.stop(true);
 		site.stop(true);
 		await run("session", "stop", name);
 		await run("session", "remove", name, "--yes");

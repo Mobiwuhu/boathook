@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PLUGIN_API_VERSION } from "@boathook/plugin-sdk";
 import { releaseDirectoryName } from "../../apps/cli/src/cli/release.ts";
+import { videoDimensions } from "../../packages/core/src/artifacts/video-export.ts";
 import {
 	checkNpmArchive,
 	npmArchiveName,
@@ -25,6 +26,7 @@ const storage = await mkdtemp(join(tmpdir(), "boathook-release-"));
 const env = { ...process.env };
 delete env.BOATHOOK_CHROME_EXECUTABLE;
 delete env.BOATHOOK_SESSION;
+delete env.BOATHOOK_FFMPEG;
 delete env.BUN_BE_BUN;
 env.BOATHOOK_STATE_DIR = join(storage, "state");
 env.BOATHOOK_BIN_DIR = join(storage, "bin");
@@ -216,8 +218,18 @@ esac
 			});
 		}
 		const installedRelease = join(env.BOATHOOK_STATE_DIR, "releases", version);
-		assert.deepEqual(await readdir(join(installedRelease, "bin")), [
+		const ffmpegLicense = join(installedRelease, "licenses", "ffmpeg");
+		assert(
+			(await Bun.file(join(ffmpegLicense, "SOURCE.txt")).text()).includes(
+				`/releases/download/v${version}/ffmpeg-source-${version}.tar.gz`,
+			),
+		);
+		for (const file of ["COPYING.GPLv2", "COPYING.x264", "LICENSE.libvpx"]) {
+			assert(Bun.file(join(ffmpegLicense, file)).size > 0, file);
+		}
+		assert.deepEqual((await readdir(join(installedRelease, "bin"))).sort(), [
 			"boathook",
+			"ffmpeg",
 		]);
 		await assert.rejects(stat(join(installedRelease, "install-state.mjs")), {
 			code: "ENOENT",
@@ -298,6 +310,12 @@ esac
 			await checkNpmPackages(resolve(npmDirectory), version);
 			selected.push({ id: "headers" });
 		}
+		// A broken PATH encoder ensures the installed release selects its own binary.
+		const fakeBin = join(directory, "fake-bin");
+		await mkdir(fakeBin, { recursive: true });
+		await Bun.write(join(fakeBin, "ffmpeg"), "#!/bin/sh\nexit 73\n");
+		await chmod(join(fakeBin, "ffmpeg"), 0o755);
+		env.PATH = `${fakeBin}:${env.PATH}`;
 		const config = join(directory, "session-config.json");
 		await Bun.write(config, JSON.stringify({ plugins: selected }));
 		const started = JSON.parse(
@@ -408,6 +426,25 @@ esac
 			assert.deepEqual(saved.attachments, [
 				{ name: "Video", path: solo, contentType: "video/webm" },
 			]);
+			const mp4 = join(storage, "release-smoke.mp4");
+			await run([...scope, "video", "start", "--cursor"]);
+			await run([
+				...scope,
+				"goto",
+				`data:text/html,${encodeURIComponent(html)}`,
+			]);
+			await run([
+				...scope,
+				"wait",
+				"--fn",
+				"Number(document.body.dataset.frames) >= 12",
+			]);
+			await run([...scope, "video", "stop", "--out", mp4]);
+			assert.ok(
+				await videoDimensions(Bun.file(mp4), "avc"),
+				"installed MP4 must contain H.264 video",
+			);
+			console.log("PASS: bundled FFmpeg records WebM and exports H.264 MP4");
 		} finally {
 			await run([binary, "session", "stop", "qa"]);
 		}

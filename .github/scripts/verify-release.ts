@@ -96,7 +96,18 @@ async function verifyPackage(name: string) {
 	assert.equal(`sha512-${actual}`, pkg.dist.integrity);
 	console.log(`${name}@${version}`, pkg.dist.integrity);
 }
+async function verifyFfmpegSource() {
+	const source = asset(`ffmpeg-source-${version}.tar.gz`);
+	const actual = await digest(
+		source.browser_download_url,
+		"sha256",
+		source.size,
+	);
+	assert.equal(`sha256:${actual}`, source.digest);
+	console.log(source.name, actual);
+}
 await Promise.all([
 	...["darwin-arm64", "darwin-x64", "linux-x64"].map(verifyArchive),
+	verifyFfmpegSource(),
 	...["@boathook/headers", "@boathook/plugin-sdk"].map(verifyPackage),
 ]);

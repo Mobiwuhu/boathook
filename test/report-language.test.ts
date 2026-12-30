@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { withLanguage } from "@boathook/i18n";
 import type { Page } from "playwright";
-import { auditHeadings } from "../packages/core/src/commands/a11y/handler.ts";
 import type { PageInvocation } from "../packages/core/src/commands/definitions/definition.ts";
 import { diagnosticsCommands } from "../packages/core/src/commands/definitions/diagnostics.ts";
 import { prepareCli } from "./support/commands.ts";
@@ -145,57 +144,3 @@ test.each([
 			},
 		});
 	}));
-
-test.each([
-	[
-		"missing H1",
-		[h2],
-		[{ code: "MISSING_H1", count: 0 }],
-		"No H1 found",
-		"未发现 H1 标题",
-	],
-	[
-		"multiple H1s",
-		[h1, h2, secondH1],
-		[{ code: "MULTIPLE_H1", count: 2 }],
-		"Multiple H1 tags (2)",
-		"发现多个 H1 标题（2 个）",
-	],
-	[
-		"skipped level",
-		[h1, h3, h2],
-		[{ code: "HEADING_LEVEL_SKIPPED", index: 1, from: 1, to: 3 }],
-		'Heading skip: H1 -> H3 at "Details"',
-		'标题跳转：H1 -> H3 在 "Details"',
-	],
-	[
-		"valid hierarchy",
-		[h1, h2, h3],
-		[],
-		"[PASS] Heading hierarchy is correct",
-		"[PASS] 标题层级正确",
-	],
-] as const)("a11y headings separates %s data from the translated report", async (_case, headings, issues, en, zh) => {
-	const page = pageWith(headings);
-	for (const [language, message] of [
-		["en", en],
-		["zh-CN", zh],
-	] as const) {
-		expect(
-			await withLanguage(language, () => auditHeadings(page, true)),
-		).toEqual({
-			ok: true,
-			format: "json",
-			data: {
-				headings: headings.map((h) => ({ ...h, truncated: false })),
-				issues,
-			},
-		});
-		expect(
-			await withLanguage(language, () => auditHeadings(page, false)),
-		).toMatchObject({
-			ok: true,
-			data: expect.stringContaining(message),
-		});
-	}
-});

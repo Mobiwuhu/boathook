@@ -23,12 +23,9 @@ SHA-256 %s' ;;
     en:existingCore) printf '%s' 'A different build already exists at %s. Use a separate installation directory.' ;;
     en:existingVerification) printf '%s' 'Verification of the installed release failed. Check its installation directory.' ;;
     en:extractArchive) printf '%s' 'Extract the complete boathook release archive first.' ;;
-    en:ffmpegDownload) printf '%s' 'FFmpeg download failed. Check your connection and try again.' ;;
     en:ffmpegExecutable) printf '%s' 'Release FFmpeg is not executable. Check %s.' ;;
-    en:ffmpegRelease) printf '%s' 'FFmpeg %s
-%s
+    en:ffmpegRelease) printf '%s' 'Bundled FFmpeg %s
 SHA-256 %s' ;;
-    en:ffmpegSha) printf '%s' 'FFmpeg ZIP verification failed. Download it again.' ;;
     en:installBun) printf '%s' 'Install Bun %s and try again.' ;;
     en:installTool) printf '%s' 'Install %s and try again.' ;;
     en:interruptedMigration) printf '%s' 'An interrupted import needs review. Keep the backup and inspect %s before retrying.' ;;
@@ -73,12 +70,9 @@ SHA-256 %s' ;;
     zh-CN:existingCore) printf '%s' '已有不同内容的同版本核心 %s，请使用独立安装目录。' ;;
     zh-CN:existingVerification) printf '%s' '已有发行版本校验失败，请检查对应的安装目录。' ;;
     zh-CN:extractArchive) printf '%s' '请先解压完整的 boathook 发行包。' ;;
-    zh-CN:ffmpegDownload) printf '%s' 'FFmpeg 下载失败，请检查网络后重试。' ;;
     zh-CN:ffmpegExecutable) printf '%s' '发行版 FFmpeg 不可执行，请检查 %s。' ;;
-    zh-CN:ffmpegRelease) printf '%s' 'FFmpeg %s
-%s
+    zh-CN:ffmpegRelease) printf '%s' '随包提供的 FFmpeg %s
 SHA-256 %s' ;;
-    zh-CN:ffmpegSha) printf '%s' 'FFmpeg ZIP 校验失败，请重新下载。' ;;
     zh-CN:installBun) printf '%s' '请安装 Bun %s 后重试。' ;;
     zh-CN:installTool) printf '%s' '请安装 %s 后重试。' ;;
     zh-CN:interruptedMigration) printf '%s' '发现未完成的迁移。请保留备份，检查 %s 后再重试。' ;;
@@ -251,7 +245,7 @@ installer_print releasePath "$version" "$release"
 installer_print commandEntry "$entry"
 installer_print bundledBun "${manifest[6]}"
 installer_print chromeRelease "${manifest[2]}" "${manifest[3]}" "${manifest[4]}"
-installer_print ffmpegRelease "${ffmpeg_dir#ffmpeg-}" "${manifest[8]}" "${manifest[9]}"
+installer_print ffmpegRelease "${manifest[8]}" "${manifest[9]}"
 installer_print pluginIds "${manifest[7]}"
 if [[ ${1-} == --dry-run ]]; then
   if [[ -n $migration ]]; then
@@ -285,12 +279,6 @@ else
   unzip -q "$archive" -d "$stage"
   mv -- "$stage/${manifest[5]}" "$stage/chrome"
   if [[ $archive == "$stage/chrome.zip" ]]; then rm -- "$archive"; fi
-  curl -fsSL --retry 2 --max-time 45 --output "$stage/ffmpeg.zip" "${manifest[8]}" || installer_fail ffmpegDownload
-  read -r actual _ < <("${checksum_command[@]}" -- "$stage/ffmpeg.zip")
-  [[ $actual == "${manifest[9]}" ]] || installer_fail ffmpegSha
-  mkdir -p -- "$stage/browsers/$ffmpeg_dir"
-  unzip -q "$stage/ffmpeg.zip" -d "$stage/browsers/$ffmpeg_dir"
-  rm -- "$stage/ffmpeg.zip"
   if [[ $platform == linux-x64 ]]; then
     ldd "$stage/chrome/chrome" > "$stage/libs.txt" || installer_fail chromeDependencies
     if grep -F 'not found' "$stage/libs.txt" >&2; then installer_fail missingChromeLibraries; fi
@@ -304,7 +292,7 @@ exec "$chrome_dir/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for
 MAC_CHROME_LAUNCHER
     chmod 755 "$stage/chrome/chrome"
   fi
-  cp -R -- bin licenses scripts install.sh core-checksums.txt manifest.json "$stage/"
+  cp -R -- bin browsers licenses scripts install.sh core-checksums.txt manifest.json "$stage/"
   verify_release_runtime "$stage"
   run_installer rename "$stage" "$release"
   trap - EXIT

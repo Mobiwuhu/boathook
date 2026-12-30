@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { loadProductPlugin } from "@boathook/core";
 import { t } from "@boathook/i18n";
@@ -36,32 +36,14 @@ const chromeBuilds = {
 	"linux-x64": {
 		platform: "linux64",
 		sha256: "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb",
-		ffmpeg: {
-			archive: "ffmpeg-linux.zip",
-			executable: "ffmpeg-linux",
-			sha256:
-				"ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
-		},
 	},
 	"darwin-arm64": {
 		platform: "mac-arm64",
 		sha256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743",
-		ffmpeg: {
-			archive: "ffmpeg-mac-arm64.zip",
-			executable: "ffmpeg-mac",
-			sha256:
-				"63e48ce8d4a6d9d496383e5ac557b26466e719fa29126bbbd5f5f7016ac9229c",
-		},
 	},
 	"darwin-x64": {
 		platform: "mac-x64",
 		sha256: "01d22a50096e9d46979845ec0b71ae54c2bc13334a474575ef7c7bd3f6c3a2dd",
-		ffmpeg: {
-			archive: "ffmpeg-mac.zip",
-			executable: "ffmpeg-mac",
-			sha256:
-				"ffdf08ab13def2b63e81ed9782e39debc5bd498220e8e134f9a36e984db6d9db",
-		},
 	},
 } satisfies Record<ReleasePlatform, unknown>;
 if (!isReleasePlatform(releasePlatform)) {
@@ -82,10 +64,10 @@ const chrome = {
 // Patchright 1.66.1 resolves FFmpeg through its Playwright browser registry.
 const ffmpegRevision = "1013";
 const ffmpeg = {
-	url: `https://cdn.playwright.dev/builds/ffmpeg/${ffmpegRevision}/${chromeBuild.ffmpeg.archive}`,
-	sha256: chromeBuild.ffmpeg.sha256,
+	version: "9.1",
+	sha256: "",
 	directory: `ffmpeg-${ffmpegRevision}`,
-	executable: chromeBuild.ffmpeg.executable,
+	executable: releasePlatform === "linux-x64" ? "ffmpeg-linux" : "ffmpeg-mac",
 };
 const executables = ["bin/boathook", "install.sh"];
 const installerShell = "scripts/install-entry.sh";
@@ -256,6 +238,8 @@ if (
 await mkdir(output, { recursive: true });
 const scratch = await mkdtemp(join(output, ".release-"));
 try {
+	const ffmpegBuild = join(scratch, "ffmpeg-build");
+	await run(["bash", join(repo, "scripts/build-ffmpeg.sh"), ffmpegBuild]);
 	const metafile = join(scratch, "cli-build.json");
 	await run([process.execPath, "run", "build", `--metafile=${metafile}`]);
 	const binary = join(output, "boathook");
@@ -280,6 +264,38 @@ try {
 	const licenses = join(directory, "licenses");
 	await mkdir(join(directory, "bin"), { recursive: true });
 	await mkdir(join(directory, "scripts"));
+	const ffmpegPath = join("browsers", ffmpeg.directory, ffmpeg.executable);
+	await mkdir(dirname(join(directory, ffmpegPath)), { recursive: true });
+	await copyFile(join(ffmpegBuild, "ffmpeg"), join(directory, ffmpegPath));
+	await chmod(join(directory, ffmpegPath), 0o755);
+	await symlink(join("..", ffmpegPath), join(directory, "bin/ffmpeg"));
+	ffmpeg.sha256 = new Bun.CryptoHasher("sha256")
+		.update(await Bun.file(join(directory, ffmpegPath)).arrayBuffer())
+		.digest("hex");
+	const ffmpegLicenses = ["COPYING.GPLv2", "COPYING.x264", "LICENSE.libvpx"];
+	await mkdir(join(licenses, "ffmpeg"), { recursive: true });
+	await Promise.all(
+		ffmpegLicenses.map((file) =>
+			copyFile(
+				join(ffmpegBuild, "sources", file),
+				join(licenses, "ffmpeg", file),
+			),
+		),
+	);
+	const sourceArchive = `ffmpeg-source-${version}.tar.gz`;
+	await run([
+		"tar",
+		"-czf",
+		join(output, sourceArchive),
+		"-C",
+		ffmpegBuild,
+		"sources",
+	]);
+	const sourceRepo = repository ?? "Mobiwuhu/boathook";
+	await Bun.write(
+		join(licenses, "ffmpeg", "SOURCE.txt"),
+		`https://github.com/${sourceRepo}/releases/download/v${version}/${sourceArchive}\n`,
+	);
 	const licenseFiles = await writeBundleLicenses(licenses, {
 		cwd: join(repo, "apps/cli"),
 		metafile,
@@ -302,7 +318,12 @@ try {
 	for (const file of executables) await chmod(join(directory, file), 0o755);
 	const coreFiles = [
 		...executables,
+		"bin/ffmpeg",
+		ffmpegPath,
 		installerShell,
+		...[...ffmpegLicenses, "SOURCE.txt"].map((file) =>
+			join("licenses", "ffmpeg", file),
+		),
 		...["MIT.txt", "Bun.txt", ...licenseFiles].map((path) =>
 			join("licenses", path),
 		),
