@@ -5,7 +5,7 @@ import type { Measurement } from "../../packages/core/src/browser/display.ts";
 import { documentFixture } from "./refs.ts";
 
 // A deliberately stale driver cache and an independently measurable document.
-export function displayFixture() {
+export function displayFixture(frameCount = 1) {
 	const size = { width: 1440, height: 900 };
 	const actual: Measurement = {
 		...size,
@@ -26,6 +26,7 @@ export function displayFixture() {
 		elementHandle: async () => ({ boundingBox, dispose: async () => {} }),
 	}));
 	const methods = {
+		frames: () => Array.from({ length: frameCount }, () => ({})),
 		isClosed: () => false,
 		url: () => "http://fixture.test/",
 		evaluate: mock(async () => structuredClone(actual)),

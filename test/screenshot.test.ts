@@ -30,8 +30,8 @@ import {
 import { displayFixture } from "./support/display.ts";
 
 const TEST_DIR = join(import.meta.dir, ".tmp-screenshot");
-function mockPage() {
-	const fixture = displayFixture();
+function mockPage(frameCount = 1) {
+	const fixture = displayFixture(frameCount);
 	const frame = { dispose: mock(async () => {}) };
 	const waitForFunction = mock(async () => frame);
 	Object.assign(fixture.page, { waitForFunction });
@@ -72,6 +72,70 @@ describe("screenshot command", () => {
 	const unavailable = new Error(
 		"send: Protocol error (Page.captureScreenshot): Unable to capture screenshot",
 	);
+	test("only scaled or clipped captures with child frames wait for paint after restoring the display", async () => {
+		for (const [dpr, frames, viewport, waits] of [
+			[1, 2, true, 0],
+			[1.5, 2, true, 1],
+			[2, 1, true, 0],
+			[1, 1, false, 0],
+			[1, 2, false, 1],
+			[2, 2, false, 1],
+		] as const) {
+			const { actual, send, page, images, waitForFunction, frame } =
+				mockPage(frames);
+			actual.dpr = dpr;
+			actual.touchPoints = 5;
+			waitForFunction.mockImplementationOnce(async () => {
+				expect(send.mock.calls.at(-1)?.[0]).toBe(
+					viewport
+						? "Page.captureScreenshot"
+						: "Emulation.setTouchEmulationEnabled",
+				);
+				return frame;
+			});
+			await images.sample(page, { viewport });
+			expect(waitForFunction).toHaveBeenCalledTimes(waits);
+			expect(frame.dispose).toHaveBeenCalledTimes(waits);
+			expect(
+				send.mock.calls.filter(([name]) => name === "Page.captureScreenshot"),
+			).toHaveLength(1);
+		}
+	});
+	test("cancellation during post-capture paint releases the document without publishing a file", async () => {
+		const { actual, page, images, waitForFunction, frame, doc } = mockPage(2);
+		actual.dpr = 2;
+		doc.dispose = mock(async () => {});
+		const path = join(TEST_DIR, "cancelled-paint.png");
+		const controller = new AbortController();
+		const reply = Promise.withResolvers<typeof frame>();
+		waitForFunction.mockImplementationOnce(() => {
+			controller.abort(new Error("cancelled after capture"));
+			return reply.promise;
+		});
+		try {
+			await expect(
+				images.take(page, { path, viewport: true }, controller.signal),
+			).rejects.toThrow("cancelled after capture");
+			expect(doc.dispose).toHaveBeenCalledTimes(1);
+			expect(existsSync(path)).toBe(false);
+		} finally {
+			reply.resolve(frame);
+		}
+	});
+	test("cancellation during clipped display restoration skips the paint wait", async () => {
+		const { actual, page, images, waitForFunction, send } = mockPage(2);
+		actual.touchPoints = 5;
+		const controller = new AbortController();
+		send.mockResolvedValueOnce({ data: "" });
+		send.mockImplementationOnce(async () => {
+			controller.abort(new Error("cancelled during restoration"));
+			return {};
+		});
+		await expect(
+			images.sample(page, { viewport: false }, controller.signal),
+		).rejects.toThrow("cancelled during restoration");
+		expect(waitForFunction).not.toHaveBeenCalled();
+	});
 	test("retries a missing Chrome frame once without replaying the page action", async () => {
 		const { send, page, images, waitForFunction, frame } = mockPage();
 		send.mockRejectedValueOnce(unavailable);
@@ -351,13 +415,14 @@ describe("screenshot command", () => {
 	});
 
 	test("failed clipped captures restore touch and release the document", async () => {
-		const { actual, send, doc, capture } = mockPage();
+		const { actual, send, doc, capture, waitForFunction } = mockPage(2);
 		actual.touchPoints = 5;
 		doc.dispose = mock(async () => {});
 		send.mockRejectedValueOnce(new Error("capture interrupted"));
 		await expect(
 			capture({ path: join(TEST_DIR, "failed.png"), viewport: false }),
 		).rejects.toThrow("capture interrupted");
+		expect(waitForFunction).not.toHaveBeenCalled();
 		expect(send).toHaveBeenLastCalledWith(
 			"Emulation.setTouchEmulationEnabled",
 			{ enabled: true, maxTouchPoints: 5 },
