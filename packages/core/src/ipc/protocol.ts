@@ -4,7 +4,14 @@ import { z } from "zod";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
+export const videoLabel = z
+	.string()
+	.trim()
+	.refine((value) => value.length > 0 && !value.includes("\0"), {
+		error: () => t("commands.video.invalidLabel"),
+	});
 export const callSchema = z.object({
+	step: videoLabel.optional(),
 	command: z
 		.string()
 		.min(1)
@@ -55,6 +62,7 @@ export type Request = {
 	args: string[];
 	cwd?: string;
 	tab?: string;
+	step?: string;
 	snapshotId?: string;
 	inputHold?: string;
 	observe?: boolean;

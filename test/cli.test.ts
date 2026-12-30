@@ -304,6 +304,7 @@ describe("parseArgs", () => {
 			parseArgs([
 				"--session=qa",
 				"--tab=t1",
+				"--step=Save draft",
 				"--snapshot-id=s1",
 				"--json",
 				"click",
@@ -314,13 +315,20 @@ describe("parseArgs", () => {
 			args: ["@e1"],
 			session: "qa",
 			tab: "t1",
+			step: "Save draft",
 			snapshotId: "s1",
 			json: true,
 		});
 	});
 
 	test("duplicate selectors cannot silently change the target", () => {
-		for (const key of ["--session", "--tab", "--draft", "--snapshot-id"])
+		for (const key of [
+			"--session",
+			"--tab",
+			"--draft",
+			"--snapshot-id",
+			"--step",
+		])
 			expect(() => parseArgs([key, "first", `${key}=second`, "title"])).toThrow(
 				"repeated",
 			);

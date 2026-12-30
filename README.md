@@ -327,7 +327,25 @@ Use `boathook --session qa video start` to record the current CLI tab or `boatho
 
 Use `video start --size 640x480` to set the frame size and `--fps 6` to record at six frames per second (1–60, default 25). WebM uses the bundled recorder at the requested frame rate. When `trace start --screenshots` is already active, the recorder shares its frame size. `video stop` reports the actual dimensions.
 
-Use `video start --cursor` to show a white pointer and blue click ripples. The recorded tab draws a temporary, non-interactive overlay. It appears in both the video and screenshots taken while recording, stays out of accessibility snapshots, and disappears when recording stops. WebM recordings with or without the pointer need no system FFmpeg.
+Add `--cursor` to show a red pointer, motion trail and click ripples in the video and screenshots taken during recording. The overlay ignores clicks, stays out of accessibility snapshots and disappears when recording stops. The cursor setting has no effect on step collection.
+
+Put the global `--step` option before an action command. On a page with a save button and a confirmation message, you can label the click and the check separately.
+
+```sh
+boathook --session qa video start --title 'Save draft' --cursor
+boathook --session qa --step 'Click Save' click '#save'
+boathook --session qa --step 'Check confirmation' wait '#saved'
+boathook --session qa video mark 'Review complete'
+boathook --json --session qa video stop --out demo.mp4
+```
+
+`--step` records actions confirmed before the recording ends. Page commands and scripts match their primary tab. Supported session actions match the session. Commands still run if no recording matches. A script counts once on success, and a plugin configuration change counts once after commit. `video mark` inserts a marker directly and requires an active recording. Keep secrets out of titles and labels since they travel with the recording or receipt.
+
+For MP4 and annotated WebM, the stop receipt includes two lists with times in seconds. `data.actions` preserves each step and marker with its trigger time `at` and suggested frame time `t`. `data.actionTimestamps` combines nearby frame suggestions, so the lists can differ in length. Frame times do not guarantee the application has settled. Automatic hints use only command names or anonymous navigation events. The receipt flags a failed timeline write with `timelineIncomplete: true`.
+
+The daemon keeps the timeline in memory until the recording ends. It retains every explicit step and marker, plus up to 4,096 automatic hints. Turning off diagnostic logs leaves recording active.
+
+MP4 embeds the optional `title` and a `boathook_actions` tag containing version `v: 2`, frame suggestions `t` and `actions`. Each entry uses `k` and `l` for the receipt's `kind` and `label`. WebM carries no embedded timeline. Keep the JSON receipt if you need the annotations. Plain WebM receipts omit both lists.
 
 The release includes FFmpeg with libx264 for MP4 export; the same executable also records WebM. Set `BOATHOOK_FFMPEG` before starting a session to select another encoder. Source checkouts use `ffmpeg` from PATH. If the executable is missing, the recording stays active so you can save it as WebM. If encoding fails after recording stops, the error gives the original WebM path and the destination stays untouched.
 
@@ -1069,6 +1087,8 @@ The [viewport model](test/model/ViewportDrain.tla) checks whether another tab ca
 The [scheduler](packages/core/src/daemon/scheduler.ts) reserves access and waits for settlement. The [supervisor](packages/core/src/daemon/supervisor.ts) reports command progress and the earliest active deadline. [Operations](packages/core/src/runtime/operation.ts) own child work and cancellation. A resource owner can register an interrupt for the duration of a use and revoke it when that use ends. The [stream tests](test/operation.test.ts) exercise the same protocol without a browser.
 
 The [software map](docs/model.c4) and its [views](docs/views.c4) trace a command from the CLI to a tab, including session storage and plugin lifecycles. Update and preview the model before changing component boundaries, ownership, or dependencies.
+
+Open the `actionEvents` view to follow a confirmed action into the command receipt, diagnostics and recording. The [daemon](packages/core/src/daemon/execute.ts) registers consumers at startup. Additional `actionSinks` receive the command name, trace ID and timing. The [recorder](packages/core/src/commands/video.ts) binds the label to the current recording when the target is known.
 
 ```bash
 bun x --bun likec4@1.61.1 validate --max-warnings 0 .

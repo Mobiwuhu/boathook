@@ -21,25 +21,44 @@ function install(name: string) {
 		contain: strict !important;
 	`;
 	const root = host.attachShadow({ mode: "closed" });
-	const svg = "http://www.w3.org/2000/svg";
-	const arrow = document.createElementNS(svg, "svg");
-	arrow.style.cssText = /* i18n-technical: Pointer CSS */ `
-		position: absolute; top: 0; left: 0; width: 22px; height: 26px;
-		transform-origin: 0 0; filter: drop-shadow(0 1px 1px #0008);
+	const pointer = document.createElement("div");
+	pointer.style.cssText = /* i18n-technical: Pointer CSS */ `
+		position: absolute; top: 0; left: 0; box-sizing: content-box;
+		width: 16px; height: 16px; margin: -10px;
+		border: 2px solid #ffffff; border-radius: 50%;
+		background: #ff3b30; box-shadow: 0 2px 5px #00000059;
 	`;
-	const shape = document.createElementNS(svg, "path");
-	shape.setAttribute("d", "M1 1 L17 13 L10 14 L6 21 Z");
-	shape.setAttribute("fill", "white");
-	shape.setAttribute("stroke", "black");
-	shape.setAttribute("stroke-width", "1.5");
-	shape.setAttribute("stroke-linejoin", "round");
-	arrow.append(shape);
-	root.append(arrow);
+	root.append(pointer);
+
+	let lastPoint: { x: number; y: number; nextSample: number } | undefined;
+
+	function hide() {
+		host.remove();
+		root.replaceChildren(pointer);
+		lastPoint = undefined;
+	}
+
+	function trail(x: number, y: number) {
+		const dot = document.createElement("div");
+		dot.style.cssText = /* i18n-technical: Pointer trail CSS */ `
+			position: absolute; left: ${x}px; top: ${y}px;
+			margin: -5px; width: 10px; height: 10px;
+			border-radius: 50%; background: #ff3b30; opacity: 0;
+		`;
+		root.prepend(dot);
+		const fade = dot.animate(
+			{ transform: ["scale(1)", "scale(0.35)"], opacity: [0.55, 0] },
+			{ duration: 360, easing: "ease-out" },
+		);
+		fade.onfinish = fade.oncancel = () => dot.remove();
+	}
 
 	function paint(event: PointerEvent) {
 		if (!event.isTrusted || event.pointerType !== "mouse") return;
 		if (event.type === "pointerout") {
-			if (!event.relatedTarget) host.remove();
+			// Chrome may retarget a scaled viewport hit test to an iframe without
+			// moving the mouse. The child claims the pointer on its first real event.
+			if (!event.relatedTarget) hide();
 			return;
 		}
 		if (!host.isConnected) {
@@ -48,19 +67,35 @@ function install(name: string) {
 			if (typeof claim === "function") void claim().catch(() => {});
 		}
 		const { clientX: x, clientY: y } = event;
-		arrow.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 0.8 : 1})`;
+		const scale = event.buttons ? 1.18 : 1;
+		pointer.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+		if (event.type === "pointermove") {
+			const now = performance.now();
+			if (!lastPoint) {
+				lastPoint = { x, y, nextSample: 0 };
+			} else if (
+				now >= lastPoint.nextSample &&
+				Math.hypot(x - lastPoint.x, y - lastPoint.y) >= 6
+			) {
+				trail(lastPoint.x, lastPoint.y);
+				lastPoint = { x, y, nextSample: now + 30 };
+			}
+			return;
+		}
 		if (event.type !== "pointerdown") return;
 		const ring = document.createElement("div");
 		ring.style.cssText = /* i18n-technical: Click ripple CSS */ `
 			position: absolute; left: ${x}px; top: ${y}px;
-			margin: -32px; width: 64px; height: 64px; box-sizing: border-box;
-			border: 2px solid #60a5fa; border-radius: 50%; background: #60a5fa80;
+			margin: -36px; width: 72px; height: 72px; box-sizing: border-box;
+			border: 3px solid #ff3b30; border-radius: 50%; background: #ff3b3048;
+			opacity: 0;
 		`;
 		root.prepend(ring);
-		ring.animate(
-			{ transform: ["scale(0)", "scale(1)"], opacity: [0.8, 0] },
-			400,
-		).onfinish = () => ring.remove();
+		const ripple = ring.animate(
+			{ transform: ["scale(0.28)", "scale(1)"], opacity: [0.92, 0] },
+			{ duration: 500, easing: "ease-out" },
+		);
+		ripple.onfinish = ripple.oncancel = () => ring.remove();
 	}
 	for (const type of [
 		"pointermove",
@@ -69,12 +104,12 @@ function install(name: string) {
 		"pointerout",
 	] as const)
 		window.addEventListener(type, paint, options);
-	window.addEventListener(`${name}-hide`, () => host.remove(), options);
+	window.addEventListener(`${name}-hide`, hide, options);
 	window.addEventListener(
 		name,
 		() => {
 			controller.abort();
-			host.remove();
+			hide();
 		},
 		options,
 	);

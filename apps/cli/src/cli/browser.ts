@@ -14,7 +14,8 @@ export async function executeBrowser(
 	operands: string[],
 	stdin: Bun.BunFile | undefined,
 ) {
-	const { cmd, tab, snapshotId, inputHold, timeout, observe, json } = parsed;
+	const { cmd, tab, step, snapshotId, inputHold, timeout, observe, json } =
+		parsed;
 	let { session } = parsed;
 	let command = cmd;
 	try {
@@ -44,6 +45,7 @@ export async function executeBrowser(
 			...call,
 			cwd,
 			...(tab !== undefined && { tab }),
+			...(step !== undefined && { step }),
 			...(snapshotId !== undefined && { snapshotId }),
 			...(inputHold !== undefined && { inputHold }),
 			...(observe && { observe }),

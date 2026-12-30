@@ -79,6 +79,7 @@ export async function runPluginCommand({
 	json,
 	timeout,
 	tab,
+	step,
 	snapshotId,
 	inputHold,
 	observe,
@@ -115,6 +116,7 @@ export async function runPluginCommand({
 		cwd: process.cwd(),
 		timeout,
 		tab,
+		...(step !== undefined && { step }),
 		snapshotId,
 		json: true,
 	});

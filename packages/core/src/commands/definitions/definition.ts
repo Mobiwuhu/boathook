@@ -104,6 +104,13 @@ export type PageBehavior =
 	| { effect: "change"; inputUse?: InputUse }
 	| { effect: "invalidate"; inputUse?: "unheld" };
 
+// Only used to bind an action. A page handle and step label never enter the shared event.
+export type ActionContext = Readonly<{
+	target: Page | "session";
+	effect?: PageBehavior["effect"];
+	step?: string;
+}>;
+
 export const readPage = { effect: "read" } as const;
 export const changePage = { effect: "change" } as const;
 export const inputAction = (inputUse: InputUse): PageBehavior => ({
@@ -197,6 +204,9 @@ export function invalidArguments(error: string): CommandFailure {
 
 type Schema = z.ZodObject | undefined;
 export type ExecutionPlan = {
+	// Session admission alone says nothing about the primary target. Scratch
+	// pages and resource management have no target for action annotations.
+	actionTarget?: "page" | "session";
 	exclusive?: boolean;
 	inspection?: boolean;
 	// Session-wide work requires idle input unless it is safe to run during a hold.

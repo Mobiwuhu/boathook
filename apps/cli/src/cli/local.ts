@@ -56,6 +56,7 @@ export function local<
 		async execute(argv: string[], target: CommandTarget = {}) {
 			if (
 				target.tab ||
+				target.step ||
 				target.snapshotId ||
 				target.observe ||
 				target.inputHold ||

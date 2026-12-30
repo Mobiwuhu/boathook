@@ -117,6 +117,7 @@ export class PageImages {
 		await this.display.syncForCapture(before, signal);
 		signal?.throwIfAborted();
 		const clipped = kind !== "viewport";
+		let bytes: Buffer;
 		try {
 			// This long-lived session bypasses the managed Page. Even a lost
 			// transport reply must let the display owner restore a clipped capture.
@@ -146,10 +147,16 @@ export class PageImages {
 				await waitForPaint(page, signal);
 				return capture();
 			});
-			return Buffer.from(data, "base64");
+			bytes = Buffer.from(data, "base64");
 		} finally {
 			if (clipped) await this.display.restoreAfterClip(before);
 		}
+		signal?.throwIfAborted();
+		// After a scaled or clipped capture, Chrome can still hit-test child
+		// frames using the capture coordinates until it paints the restored view.
+		if ((clipped || before.dpr !== 1) && page.frames().length > 1)
+			await driverCall(signal, () => waitForPaint(page, signal));
+		return bytes;
 	}
 	// Diagnostic images must not invalidate a user's last coordinate source.
 	async save(

@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@boathook/i18n";
+import type { ActionContext } from "../commands/definitions/definition.ts";
 import type { Response } from "../ipc/result.ts";
+import type { ActionSink, ActionTiming } from "../runtime/action.ts";
 import type { createLogger } from "../runtime/logger.ts";
 import { sessionEventData } from "../session/events.ts";
+
+type ActionObserver = (context: ActionContext) => ActionSink | undefined;
 
 // One trace spans the queue and the operation, even when cleanup outlives the reply.
 export function commandLogger(
 	logger: ReturnType<typeof createLogger>,
 	instanceId: string,
+	observers: readonly ActionObserver[],
 ) {
 	const slowCommandMs = Number.parseInt(
 		process.env.BOATHOOK_SLOW_COMMAND_MS ?? "750",
@@ -29,6 +34,29 @@ export function commandLogger(
 		}
 		phase("queued");
 		return {
+			bindAction(context: ActionContext) {
+				const sinks: ActionSink[] = [];
+				for (const bind of observers) {
+					try {
+						const sink = bind(context);
+						if (sink) sinks.push(sink);
+					} catch {
+						// A failed subscription must not block the action or other observers.
+					}
+				}
+				return ({ startedAt, completedAt }: ActionTiming) => {
+					const event = Object.freeze({ ...trace, startedAt, completedAt });
+					logger.event(
+						/* i18n-technical: Structured event key */ "action.completed",
+						{
+							instanceId,
+							...trace,
+							durationMs: Math.round(completedAt - startedAt),
+						},
+						sinks.map((sink) => () => sink(event)),
+					);
+				};
+			},
 			notStarted() {
 				if (!started) phase("not-started");
 			},

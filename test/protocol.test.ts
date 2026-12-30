@@ -14,6 +14,7 @@ describe("parseRequest", () => {
 			cwd: "/tmp/project",
 			timeout: 400,
 			observe: true,
+			step: "审核并保存",
 			json: true,
 			language: "zh-CN",
 			snapshotId: "s1",
@@ -22,6 +23,15 @@ describe("parseRequest", () => {
 		expect(
 			parseRequest(JSON.stringify({ ...call, session: " worker-1 " })),
 		).toEqual(call);
+	});
+
+	test("keeps whole Unicode labels and rejects unusable steps", () => {
+		const parse = (step: unknown) =>
+			parseRequest(JSON.stringify({ command: "title", step }));
+		const label = `${"a".repeat(63)}🍎 确认`;
+		expect(parse(` ${label} `).step).toBe(label);
+		for (const invalid of [null, true, 3, " ", "a\0b"])
+			expect(() => parse(invalid)).toThrow();
 	});
 
 	test("ignores relative caller paths and empty session names", () => {

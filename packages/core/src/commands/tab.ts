@@ -76,6 +76,7 @@ export const tabCommands = commandGroup(
 				),
 		}),
 		rename: parsedContextCommand({
+			plan: () => ({ actionTarget: "page" }),
 			description: t("commands.tab.renameSelectedTab"),
 			args: z.object({ name: tabNameSchema }),
 			run: ({ tabs, request, input }) => {
@@ -96,6 +97,7 @@ export const tabCommands = commandGroup(
 			},
 		}),
 		switch: parsedContextCommand({
+			plan: () => ({ actionTarget: "page" }),
 			requiresTab: true,
 			description: t("commands.tab.bringTabForegroundAndSelectIt"),
 			details: t("commands.tab.switchingResumesFrozenTabUnderChrome"),

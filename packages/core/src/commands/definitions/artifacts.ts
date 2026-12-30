@@ -11,6 +11,7 @@ import {
 	TRACE_ARTIFACT_KIND,
 	VIDEO_ARTIFACT_KIND,
 } from "../../artifacts/store.ts";
+import { videoLabel } from "../../ipc/protocol.ts";
 import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
@@ -19,6 +20,7 @@ import { countScreenshots, listScreenshots } from "../screenshots.ts";
 import { listTraces, viewTrace } from "../trace.ts";
 import {
 	listVideos,
+	markVideo,
 	parseVideoFps,
 	parseVideoSize,
 	startVideo,
@@ -245,6 +247,9 @@ export const artifactsCommands = {
 					size: z.string().optional(),
 					fps: z.string().optional(),
 					cursor: z.boolean().optional(),
+					title: videoLabel
+						.optional()
+						.describe(t("help.artifacts.videoTitleMetadata")),
 				}),
 				plan: ({ options }) => {
 					const size =
@@ -266,7 +271,12 @@ export const artifactsCommands = {
 									size,
 									trace.capturesScreens,
 									request.json,
-									{ fps, cursor: options.cursor, signal },
+									{
+										fps,
+										cursor: options.cursor,
+										title: options.title,
+										signal,
+									},
 								),
 							),
 					};
@@ -278,6 +288,15 @@ export const artifactsCommands = {
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState, request, signal }) =>
 					stopVideo(videoState, input.options.out, request.json, signal),
+			}),
+			mark: parsedSessionCommand({
+				description: t("help.artifacts.markVideoStepLabel"),
+				keepsSnapshot: true,
+				args: z.object({
+					label: videoLabel,
+				}),
+				run: ({ input, videoState, request }) =>
+					markVideo(videoState, input.args.label, request.json),
 			}),
 			status: parsedQueryCommand({
 				description: t("help.artifacts.showActiveVideoRecordingStatus"),

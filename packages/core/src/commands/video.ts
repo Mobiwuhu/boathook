@@ -19,10 +19,17 @@ import {
 	exportVideo,
 	requireFfmpeg,
 	videoContentType,
+	videoDurationSeconds,
 } from "../artifacts/video-export.ts";
+import {
+	RecordingTimeline,
+	type Timeline,
+} from "../artifacts/video-timeline.ts";
 import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
 import { jsonResponse } from "../ipc/result.ts";
+import type { ActionSink } from "../runtime/action.ts";
+import type { ActionContext } from "./definitions/definition.ts";
 
 export const videoUsage = t("commands.video.sessionNameTabTabVideoStart");
 
@@ -31,6 +38,7 @@ type Size = { width: number; height: number };
 export type StartVideoOptions = {
 	fps?: number;
 	cursor?: boolean;
+	title?: string;
 	signal?: AbortSignal;
 };
 
@@ -39,12 +47,16 @@ type SavedVideo = {
 	path: string;
 	elapsed: number;
 	sizeBytes: number;
+	title?: string;
+	timeline?: Timeline;
 };
 type Recording = {
 	confirmed: boolean;
 	page: Page;
 	startedAt: number;
 	staging: string;
+	title?: string;
+	timeline: RecordingTimeline;
 	started: ReturnType<typeof begin>;
 	finishing?: Promise<SavedVideo>;
 };
@@ -67,6 +79,7 @@ async function begin(
 	page: Page,
 	path: string,
 	lifecycle: VideoLifecycle,
+	onLoad: () => void,
 	size?: Size,
 	{ signal, fps, cursor: showCursor }: StartVideoOptions = {},
 ) {
@@ -79,13 +92,25 @@ async function begin(
 			...(fps === undefined ? {} : { fps }),
 		}),
 	);
+	const listeners = new AsyncDisposableStack();
 	try {
 		signal?.throwIfAborted();
-		const cursor = showCursor
-			? await attachCursorOverlay(page, lifecycle, signal)
-			: undefined;
-		return { capture, cursor };
+		await lifecycle(async () => {
+			page.on("load", onLoad);
+		});
+		listeners.defer(() =>
+			lifecycle(async () => {
+				page.off("load", onLoad);
+			}).catch(() => {}),
+		);
+		signal?.throwIfAborted();
+		if (showCursor) {
+			const cursor = await attachCursorOverlay(page, lifecycle, signal);
+			listeners.defer(cursor.dispose);
+		}
+		return { capture, listeners };
 	} catch (error) {
+		await listeners.disposeAsync().catch(() => {});
 		await lifecycle(() => capture.dispose()).catch(() => {});
 		throw error;
 	}
@@ -111,6 +136,25 @@ export function createVideoState({
 			);
 	}
 
+	function active() {
+		return recording?.confirmed && !recording.finishing ? recording : undefined;
+	}
+
+	function bindAction({
+		target,
+		step,
+		effect,
+	}: ActionContext): ActionSink | undefined {
+		const current = active();
+		if (!current || (target !== "session" && target !== current.page)) return;
+		const automatic =
+			target !== "session" && (effect === "activate" || effect === "change");
+		if (!step && !automatic) return;
+		return (event) => {
+			if (active() === current) current.timeline.confirm(event, step);
+		};
+	}
+
 	async function start(
 		page: Page,
 		size?: Size,
@@ -120,15 +164,22 @@ export function createVideoState({
 			throw new Error(t("commands.video.videoRecordingAlreadyInProgressStop"));
 
 		const staging = join(directory, `.recording-${randomUUID()}`);
+		const startedAt = Date.now();
+		const title = options?.title?.trim() || undefined;
 		const current: Recording = {
 			confirmed: false,
 			page,
-			startedAt: Date.now(),
+			startedAt,
 			staging,
+			...(title ? { title } : {}),
+			timeline: new RecordingTimeline(),
 			started: begin(
 				page,
 				join(staging, "recording.webm"),
 				lifecycle,
+				() => {
+					if (active() === current) current.timeline.navigate();
+				},
 				size,
 				options,
 			),
@@ -151,29 +202,45 @@ export function createVideoState({
 		path: string,
 		signal?: AbortSignal,
 	): Promise<SavedVideo> {
-		const { capture, cursor } = await current.started;
+		const elapsedMs = current.timeline.elapsedMs;
+		const { capture, listeners } = await current.started;
 		// Before dispose the caller can still choose another destination.
 		const ffmpeg =
 			videoContentType(path) === "video/mp4" ? requireFfmpeg() : undefined;
 		await mkdir(dirname(path), { recursive: true });
 		signal?.throwIfAborted();
 		const source = join(current.staging, "recording.webm");
-		const elapsedMs = Math.max(0, Date.now() - current.startedAt);
 		let keepStaging = false;
 		let saved: SavedVideo;
 		try {
 			try {
 				await lifecycle(() => capture.dispose());
 			} finally {
-				await cursor?.dispose();
+				await listeners.disposeAsync();
+			}
+			let timeline: Timeline | undefined;
+			if (ffmpeg || current.title || current.timeline.annotated) {
+				const duration = await videoDurationSeconds(Bun.file(source));
+				timeline = current.timeline.snapshot(
+					duration ?? Math.max(elapsedMs / 1000, 0.5),
+				);
 			}
 			const result = await exportVideo({
 				source,
 				out: path,
-				ffmpeg,
 				signal,
+				mp4:
+					ffmpeg && timeline
+						? { ffmpeg, title: current.title, timeline }
+						: undefined,
 			});
-			saved = { path, elapsed: Math.floor(elapsedMs / 1000), ...result };
+			saved = {
+				path,
+				elapsed: Math.floor(elapsedMs / 1000),
+				...result,
+				...(current.title ? { title: current.title } : {}),
+				timeline,
+			};
 		} catch (error) {
 			if (!Bun.file(source).size) throw error;
 			const original = defaultArtifactPath(directory, "video-original", "webm");
@@ -222,9 +289,10 @@ export function createVideoState({
 			}
 		}
 		if (recording !== current) return;
+		current.confirmed = false;
 		interrupted = true;
 		const started = await current.started.catch(() => undefined);
-		await started?.cursor?.dispose().catch(() => {});
+		await started?.listeners.disposeAsync().catch(() => {});
 		await release(current);
 	}
 
@@ -233,23 +301,20 @@ export function createVideoState({
 		start,
 		finish,
 		interrupt,
+		markAction: (label: string) => active()?.timeline.mark(label),
+		bindAction,
 		status(json = false): Response {
+			const current = recording?.confirmed ? recording : undefined;
+			const elapsed = current && Math.floor(current.timeline.elapsedMs / 1000);
 			if (json) {
-				const startedAt = recording?.confirmed
-					? recording.startedAt
-					: undefined;
 				return jsonResponse({
-					recording: startedAt !== undefined,
+					recording: !!current,
 					interrupted,
-					startedAt,
-					elapsedSeconds:
-						startedAt === undefined
-							? undefined
-							: Math.floor((Date.now() - startedAt) / 1000),
+					startedAt: current?.startedAt,
+					elapsedSeconds: elapsed,
 				});
 			}
-			if (recording?.confirmed) {
-				const elapsed = Math.floor((Date.now() - recording.startedAt) / 1000);
+			if (elapsed !== undefined) {
 				return {
 					ok: true,
 					data: t("commands.video.videoRecordingInProgressSElapsed", {
@@ -316,6 +381,7 @@ export async function startVideo(
 		const extras = {
 			...(options?.fps !== undefined ? { fps: options.fps } : {}),
 			...(options?.cursor ? { cursor: true } : {}),
+			...(options?.title?.trim() ? { title: options.title.trim() } : {}),
 		};
 		if (shared) {
 			await video.start(page, undefined, options);
@@ -358,6 +424,28 @@ function videoAttachment(path: string) {
 	};
 }
 
+export function markVideo(
+	video: ReturnType<typeof createVideoState>,
+	label: string,
+	json = false,
+): Response {
+	const entry = video.markAction(label);
+	if (!entry) {
+		return {
+			ok: false,
+			error: t("commands.video.noVideoRecordingInProgressStart"),
+		};
+	}
+	if (json) return jsonResponse(entry);
+	return {
+		ok: true,
+		data: t("commands.video.videoMarkedS", {
+			label: entry.label,
+			time: entry.t.toFixed(2),
+		}),
+	};
+}
+
 export async function stopVideo(
 	video: ReturnType<typeof createVideoState>,
 	out?: string,
@@ -378,15 +466,25 @@ export async function stopVideo(
 					size: file.size,
 					sizeBytes: file.sizeBytes,
 					elapsedSeconds: file.elapsed,
+					...(file.title ? { title: file.title } : {}),
+					...file.timeline,
 				})
 			: {
 					ok: true as const,
-					data: t("commands.video.videoSavedS", {
-						path: file.path,
-						suffix: file.size ? `${file.size.width}x${file.size.height}, ` : "",
-						elapsed: file.elapsed,
-						value: formatArtifactBytes(file.sizeBytes),
-					}),
+					data: [
+						t("commands.video.videoSavedS", {
+							path: file.path,
+							suffix: file.size
+								? `${file.size.width}x${file.size.height}, `
+								: "",
+							elapsed: file.elapsed,
+							value: formatArtifactBytes(file.sizeBytes),
+						}),
+						file.timeline?.timelineIncomplete &&
+							t("commands.video.timelineIncomplete"),
+					]
+						.filter(Boolean)
+						.join("\n"),
 				};
 		return {
 			...response,

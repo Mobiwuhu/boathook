@@ -52,6 +52,7 @@
 			"@axe-core/playwright": "^4.11.1",
 			"@biomejs/biome": "^2.4.6",
 			"@eslint-community/regexpp": "4.12.3",
+			"@logtape/logtape": "2.4.3",
 			"@npmcli/arborist": "10.0.5",
 			"@npmcli/config": "11.2.1",
 			"@optique/core": "1.4.0",

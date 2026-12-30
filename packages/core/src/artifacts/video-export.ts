@@ -4,8 +4,24 @@ import { t } from "@boathook/i18n";
 import { BlobSource, Input, MP4, WEBM } from "mediabunny";
 import { releaseDirectory } from "../runtime/executables.ts";
 import { writeArtifactFile } from "./store.ts";
+import type { Timeline } from "./video-timeline.ts";
 
 type Size = { width: number; height: number };
+
+export async function videoDurationSeconds(
+	file: Blob,
+): Promise<number | undefined> {
+	try {
+		using input = new Input({
+			source: new BlobSource(file),
+			formats: [WEBM],
+		});
+		const duration = await input.computeDuration();
+		if (Number.isFinite(duration) && duration > 0) return duration;
+	} catch {
+		// The recording clock provides a duration when WebM omits it.
+	}
+}
 
 export function videoContentType(path: string) {
 	return path.toLowerCase().endsWith(".mp4") ? "video/mp4" : "video/webm";
@@ -46,17 +62,38 @@ export async function videoDimensions(
 	}
 }
 
+type Mp4Export = { ffmpeg: string; title?: string; timeline: Timeline };
+
+function ffmetadata({ title, timeline }: Mp4Export) {
+	const escapeValue = (s: string) => s.replace(/[\\=;#\r\n]/g, "\\$&");
+	const payload = JSON.stringify({
+		v: 2,
+		title,
+		t: timeline.actionTimestamps,
+		actions: timeline.actions.map(({ at, t, kind: k, label: l }) => ({
+			at,
+			t,
+			k,
+			l,
+		})),
+		timelineIncomplete: timeline.timelineIncomplete,
+	});
+	// FFmpeg treats a newline after even an escaped trailing backslash as a continuation.
+	const lines = [";FFMETADATA1", `boathook_actions=${escapeValue(payload)}`];
+	if (title) lines.push(`title=${escapeValue(title)}`);
+	return new Blob([lines.join("\n")]);
+}
+
 export async function exportVideo(options: {
 	source: string;
 	out: string;
-	ffmpeg?: string;
+	mp4?: Mp4Export;
 	signal?: AbortSignal;
 }) {
-	const { source, out, ffmpeg, signal } = options;
+	const { source, out, mp4, signal } = options;
 	const raw = Bun.file(source);
 	if (!raw.size)
 		throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
-	const mp4 = videoContentType(out) === "video/mp4";
 	return writeArtifactFile(
 		out,
 		async (pending) => {
@@ -65,16 +102,22 @@ export async function exportVideo(options: {
 					size: await videoDimensions(raw),
 					sizeBytes: await Bun.write(pending, raw),
 				};
-			if (!ffmpeg)
-				throw new Error(t("commands.video.ffmpegRequiredForPostProcess"));
 			const child = Bun.spawn(
 				[
-					ffmpeg,
+					mp4.ffmpeg,
 					"-nostdin",
 					"-v",
 					"error",
 					"-i",
 					resolve(source),
+					"-f",
+					"ffmetadata",
+					"-i",
+					"pipe:0",
+					"-map",
+					"0:v:0",
+					"-map_metadata",
+					"1",
 					"-an",
 					"-vf",
 					"pad=ceil(iw/2)*2:ceil(ih/2)*2",
@@ -87,13 +130,13 @@ export async function exportVideo(options: {
 					"-pix_fmt",
 					"yuv420p",
 					"-movflags",
-					"+faststart",
+					"+faststart+use_metadata_tags",
 					"-f",
 					"mp4",
 					resolve(pending),
 				],
 				{
-					stdin: "ignore",
+					stdin: ffmetadata(mp4),
 					stdout: "ignore",
 					stderr: "pipe",
 					signal,

@@ -365,6 +365,9 @@ async function checkOfflineQueries(): Promise<void> {
 		assert.match(await run("completions", shell), /--boathook-complete/);
 		assert.equal(await complete(shell, "--timeout", "invalid", "s"), "");
 		assert.match(await complete(shell, "--obs"), /--observe/);
+		assert.match(await complete(shell, "--ste"), /--step/);
+		assert.match(await complete(shell, "video", "ma"), /^mark$/m);
+		assert.match(await complete(shell, "video", "start", "--tit"), /--title/);
 		const roots = await complete(shell, "");
 		assert.doesNotMatch(
 			roots,
@@ -436,6 +439,15 @@ async function checkOfflineQueries(): Promise<void> {
 		);
 	}
 	const discovered = JSON.parse(await run("--json", "--llms-full")).data;
+	assert(discovered.globals.includes("--step"));
+	const video = discovered.commands.find(
+		(item: { name: string }) => item.name === "video",
+	);
+	assert(video.actions.start.flags.includes("--title"));
+	assert.deepEqual(video.actions.mark.schema.args.required, ["label"]);
+	const videoHelp = await run("help", "video");
+	for (const entry of ["video mark", "--title", "--step"])
+		assert(videoHelp.includes(entry));
 	assert.match(await complete("bash", "session", "lo"), /logs/);
 	assert.match(await complete("bash", "session", "logs", "--o"), /--out/);
 	assert.match(await run("help", "session", "logs"), /--out/);

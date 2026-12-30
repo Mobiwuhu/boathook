@@ -27,6 +27,7 @@ export const clipboardCommands = commandGroup(
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
+					actionTarget: origin === undefined ? undefined : "page",
 					run: ({ clipboard, withPage, request, signal }) => {
 						const read = (target: Parameters<typeof clipboardCommand>[3]) =>
 							clipboardCommand(clipboard, { action: "read" }, origin, target, {
@@ -50,6 +51,7 @@ export const clipboardCommands = commandGroup(
 			plan: ({ args, options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
+					actionTarget: origin === undefined ? "session" : "page",
 					run: ({ clipboard, withPage, request, signal }) => {
 						const write = (target: Parameters<typeof clipboardCommand>[3]) =>
 							clipboardCommand(

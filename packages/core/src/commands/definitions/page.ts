@@ -281,6 +281,7 @@ export const pageCommands = {
 		plan: ({ args, options }) => {
 			const prepare = prepareScript(args, options);
 			return {
+				actionTarget: "page",
 				run: ({ request, config, withPage }) =>
 					withPage(({ script }) =>
 						script(prepare(request.cwd ?? config?.projectDir ?? process.cwd())),

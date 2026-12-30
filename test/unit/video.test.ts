@@ -4,7 +4,7 @@ import {
 	describe,
 	expect,
 	mock,
-	setSystemTime,
+	spyOn,
 	test,
 } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -25,6 +25,7 @@ import {
 	resolveFfmpeg,
 	videoDimensions,
 } from "../../packages/core/src/artifacts/video-export.ts";
+import { RecordingTimeline } from "../../packages/core/src/artifacts/video-timeline.ts";
 import { BrowserOperations } from "../../packages/core/src/browser/operations.ts";
 import { artifactsCommands } from "../../packages/core/src/commands/definitions/artifacts.ts";
 import {
@@ -86,6 +87,13 @@ function mockPage({
 		}),
 		isDetached: () => false,
 	};
+	const loadListeners = new Set<() => void>();
+	const on = mock((event: string, listener: () => void) => {
+		if (event === "load") loadListeners.add(listener);
+	});
+	const off = mock((event: string, listener: () => void) => {
+		if (event === "load") loadListeners.delete(listener);
+	});
 	const page = {
 		frames: () => [frame],
 		screencast,
@@ -94,6 +102,8 @@ function mockPage({
 		exposeBinding,
 		addInitScript,
 		evaluate,
+		on,
+		off,
 	} as unknown as Page;
 	return {
 		page,
@@ -104,6 +114,11 @@ function mockPage({
 		removeBinding,
 		removeInit,
 		frame,
+		on,
+		off,
+		emitLoad() {
+			for (const listener of loadListeners) listener();
+		},
 	};
 }
 
@@ -155,14 +170,13 @@ describe("WebM recording dimensions", () => {
 		const bytes = Buffer.from(prefix + fields, "hex");
 		const { run } = setup(undefined, true);
 		const path = join(directory, "measured.webm");
-		const start = Date.now();
-		setSystemTime(start);
+		const clock = spyOn(performance, "now").mockReturnValue(0);
 		try {
 			expect(
 				(await run(["start", "--size", "640x480"], mockPage({ bytes }).page))
 					.ok,
 			).toBe(true);
-			setSystemTime(start + 3500);
+			clock.mockReturnValue(3500);
 			expect(await run(["stop", "--out", path])).toEqual({
 				ok: true,
 				format: "json",
@@ -175,7 +189,7 @@ describe("WebM recording dimensions", () => {
 				attachments: [{ name: "Video", path, contentType: "video/webm" }],
 			});
 		} finally {
-			setSystemTime();
+			clock.mockRestore();
 		}
 	});
 	test("reads VP9 track dimensions in either field order without decoding frames", async () => {
@@ -206,6 +220,8 @@ describe("video commands", () => {
 		const begin = Promise.withResolvers<void>();
 		const end = Promise.withResolvers<void>();
 		const page = {
+			on() {},
+			off() {},
 			screencast: {
 				async start({ path }: { path: string }) {
 					await begin.promise;
@@ -763,5 +779,268 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			data: { size: { width: 162, height: 122 } },
 			attachments: [{ name: "Video", path, contentType: "video/mp4" }],
 		});
+	});
+
+	test("writes a long timeline and escaped title to MP4 matching the JSON receipt", async () => {
+		const obj = mockPage({ bytes: source() });
+		const { video, run } = setup(undefined, true);
+		const title = '示例 #1; x=y \\ "case"\r\n第二行\\';
+		await video.start(obj.page, undefined, { title });
+		obj.emitLoad();
+		const step = "中文 #;=\\".repeat(20);
+		const event = completed("click", performance.now());
+		for (let i = 0; i < 4800; i++)
+			video.bindAction({ target: obj.page, step: step + String(i) })?.(event);
+		const out = join(directory, "long.mp4");
+		const result = await run(["stop", "--out", out]);
+		expect(result.ok).toBe(true);
+		if (!result.ok) throw new Error(result.error);
+		const { actions, actionTimestamps } = result.data as {
+			actions: { at: number; t: number; kind: string; label: string }[];
+			actionTimestamps: number[];
+		};
+		expect(actions).toHaveLength(4801);
+		expect(actions[0]).toMatchObject({ kind: "nav", label: "navigate" });
+		expect(actions[4800]?.label).toBe(`${step}4799`);
+		expect(actionTimestamps).toHaveLength(1);
+		expect(obj.off).toHaveBeenCalledTimes(1);
+		const probe = Bun.which("ffprobe");
+		if (!probe) return;
+		const info = spawnSync(
+			probe,
+			[
+				"-v",
+				"error",
+				"-show_entries",
+				"format_tags=title,boathook_actions",
+				"-of",
+				"json",
+				out,
+			],
+			{ encoding: "utf8", maxBuffer: 10_000_000 },
+		);
+		expect(info.status).toBe(0);
+		const tags = JSON.parse(info.stdout).format.tags;
+		expect(tags.title).toBe(title);
+		expect(JSON.parse(tags.boathook_actions)).toEqual({
+			v: 2,
+			title,
+			t: actionTimestamps,
+			actions: actions.map(({ at, t, kind: k, label: l }) => ({ at, t, k, l })),
+		});
+	});
+});
+
+const completed = (
+	cmd: string,
+	startedAt: number,
+	completedAt = startedAt,
+) => ({
+	cmd,
+	traceId: "test",
+	startedAt,
+	completedAt,
+});
+
+describe("video timeline", () => {
+	test("automatic hints can merge and expire without evicting steps or markers", () => {
+		const timeline = new RecordingTimeline();
+		const start = performance.now();
+		timeline.confirm(completed("click", start), "Open");
+		timeline.mark("Checked");
+		for (let i = 0; i < 4100; i++) {
+			const at = start + i * 1000;
+			timeline.confirm(completed("click", at));
+			timeline.confirm(completed("click", at + 20));
+		}
+		const { actions } = timeline.snapshot(4100);
+		expect(actions).toHaveLength(4098);
+		expect(actions.slice(0, 2)).toMatchObject([
+			{ kind: "step", label: "Open" },
+			{ kind: "mark", label: "Checked" },
+		]);
+		expect(actions[2]?.at).toBeGreaterThanOrEqual(4);
+		expect(actions[3]?.at).toBeCloseTo((actions[2]?.at ?? 0) + 1);
+	});
+
+	test("titles and markers reject empty or NUL text and keep internal spacing", async () => {
+		const { run } = setup(undefined, true);
+		const { page } = mockPage();
+		for (const text of ["   ", "before\0after"]) {
+			expect((await run(["start", "--title", text], page)).ok).toBe(false);
+		}
+		const label = "分组  A\n下一步";
+		expect((await run(["start", "--title", ` ${label} `], page)).ok).toBe(true);
+		for (const text of ["   ", "before\0after"]) {
+			expect((await run(["mark", text])).ok).toBe(false);
+		}
+		expect(await run(["mark", ` ${label} `])).toMatchObject({
+			ok: true,
+			data: { label },
+		});
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: { title: label, actions: [{ kind: "mark", label }] },
+		});
+	});
+
+	test("keeps rapid repeated steps and marks independent of the suggested frames", async () => {
+		const clock = spyOn(performance, "now").mockReturnValue(1000);
+		try {
+			const { video, run } = setup(undefined, true);
+			const { page } = mockPage();
+			await video.start(page);
+			video.bindAction({ target: page, step: "Open" })?.(
+				completed("click", 1010, 1050),
+			);
+			video.bindAction({ target: page, step: "Close" })?.(
+				completed("click", 1080, 1100),
+			);
+			clock.mockReturnValue(1140);
+			for (let i = 0; i < 2; i++) {
+				expect(await run(["mark", "Checked"])).toMatchObject({
+					ok: true,
+					data: { t: 0.14, label: "Checked" },
+				});
+			}
+			video.bindAction({ target: "session", step: "Save" })?.(
+				completed("plugin", 2200, 3100),
+			);
+			clock.mockReturnValue(5000);
+			expect(await run(["stop"])).toMatchObject({
+				ok: true,
+				data: {
+					actions: [
+						{ at: 0.01, t: 0.3, kind: "step", label: "Open" },
+						{ at: 0.08, t: 0.35, kind: "step", label: "Close" },
+						{ at: 0.14, t: 0.24, kind: "mark", label: "Checked" },
+						{ at: 0.14, t: 0.24, kind: "mark", label: "Checked" },
+						{ at: 1.2, t: 2.35, kind: "step", label: "Save" },
+					],
+					actionTimestamps: [0.35, 2.35],
+				},
+			});
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	test("only activation and change on the recorded page produce automatic hints", async () => {
+		const { video, run } = setup(undefined, true);
+		const { page: target } = mockPage();
+		await video.start(target);
+		for (const effect of ["read", "wait", "invalidate", undefined] as const)
+			expect(video.bindAction({ target, effect })).toBeUndefined();
+		expect(
+			video.bindAction({ target: "session", effect: "change" }),
+		).toBeUndefined();
+		expect(
+			video.bindAction({ target: mockPage().page, effect: "activate" }),
+		).toBeUndefined();
+		const at = performance.now();
+		video.bindAction({ target, effect: "activate" })?.(completed("click", at));
+		video.bindAction({ target, effect: "change" })?.(completed("fill", at));
+		video.bindAction({ target, effect: "wait", step: "Ready" })?.(
+			completed("wait", at + 1),
+		);
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: {
+				actions: [
+					{ kind: "cmd", label: "click" },
+					{ kind: "cmd", label: "fill" },
+					{ kind: "step", label: "Ready" },
+				],
+			},
+		});
+	});
+
+	test("only accepts the bound recording until stop, even when the same page records again", async () => {
+		const { video, run } = setup(undefined, true);
+		const { page, emitLoad } = mockPage();
+		const event = completed("click", performance.now());
+		expect(video.bindAction({ target: page, step: "before" })).toBeUndefined();
+		await video.start(page, undefined, { title: "first" });
+		expect(
+			video.bindAction({ target: mockPage().page, step: "other" }),
+		).toBeUndefined();
+		const late = video.bindAction({ target: page, step: "late" });
+		expect(late).toBeDefined();
+		const stopping = video.finish(page);
+		late?.(event);
+		emitLoad();
+		expect(video.markAction("too late")).toBeUndefined();
+		expect(
+			video.bindAction({ target: page, step: "stopping" }),
+		).toBeUndefined();
+		expect(await stopping).toMatchObject({
+			timeline: { actions: [], actionTimestamps: [] },
+		});
+		await video.start(page, undefined, { title: "second" });
+		late?.(event);
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: { title: "second", actions: [], actionTimestamps: [] },
+		});
+	});
+
+	test("reports a lost step without throwing to its caller and resets on the next recording", async () => {
+		const { video, run } = setup(undefined, true);
+		const { page } = mockPage();
+		await video.start(page);
+		const sink = video.bindAction({ target: page, step: "test" });
+		sink?.({
+			...completed("click", 0),
+			get completedAt(): number {
+				throw new Error("sink failed");
+			},
+		});
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: { timelineIncomplete: true },
+		});
+		await video.start(page);
+		video.bindAction({ target: page, effect: "activate" })?.(
+			completed("click", performance.now()),
+		);
+		const result = await run(["stop"]);
+		expect(result.ok).toBe(true);
+		expect(result).not.toHaveProperty("data.timelineIncomplete");
+		expect(result).not.toHaveProperty("data.actions");
+		expect(result).not.toHaveProperty("data.actionTimestamps");
+	});
+
+	test("resumes accepting steps after an MP4 preflight failure", async () => {
+		const { video, run } = setup(undefined, true);
+		const { page } = mockPage();
+		await video.start(page);
+		process.env.BOATHOOK_FFMPEG = "";
+		expect(
+			(await run(["stop", "--out", join(directory, "preflight.mp4")])).ok,
+		).toBe(false);
+		video.bindAction({ target: page, step: "saved" })?.(
+			completed("plugin", performance.now()),
+		);
+		expect(await run(["stop"])).toMatchObject({
+			ok: true,
+			data: { actions: [expect.objectContaining({ label: "saved" })] },
+		});
+	});
+
+	test("a closed page rejecting listener cleanup cannot lose the saved WebM", async () => {
+		const { video, run } = setup(undefined, true);
+		const obj = mockPage();
+		obj.off.mockImplementationOnce(() => {
+			throw new Error("page closed");
+		});
+		await video.start(obj.page);
+		obj.emitLoad();
+		const out = join(directory, "saved.webm");
+		expect(await run(["stop", "--out", out])).toMatchObject({
+			ok: true,
+			data: { path: out },
+		});
+		expect(await Bun.file(out).text()).toBe("fake-video-data");
+		expect(obj.off).toHaveBeenCalledTimes(1);
 	});
 });

@@ -12,7 +12,7 @@ export {
 } from "./commands/call.ts";
 export { unknownFlagsError } from "./commands/flags.ts";
 export { schemaFields } from "./commands/prepare.ts";
-export { inputHoldId } from "./ipc/protocol.ts";
+export { inputHoldId, videoLabel } from "./ipc/protocol.ts";
 export {
 	type CommandSuccess,
 	commandText,

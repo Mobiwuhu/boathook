@@ -6,13 +6,14 @@ import {
 	jsonResponse,
 	type Response,
 } from "../ipc/result.ts";
+import type { ActionTiming } from "../runtime/action.ts";
 import type { Observation } from "./observe.ts";
 
 // One plan belongs to one request. The supervisor may send a timeout while
 // the handler is still waiting for Chrome, so read the evidence at reply time.
 export class ActionProgress {
 	private tabId?: string;
-	private started = false;
+	private startedAt?: number;
 	private result?: CommandSuccess;
 	private observedTab?: string;
 	private activity?: PageActivity;
@@ -21,17 +22,27 @@ export class ActionProgress {
 	bind(tabId: string, activity?: PageActivity) {
 		this.tabId = tabId;
 		this.activity = activity;
-		if (activity) this.observedTab = tabId;
 	}
 
 	start() {
 		// Input setup and the handler can both cause side effects. A driver error
 		// cannot establish whether the page or server applied a write.
-		this.started = true;
+		this.startedAt ??= performance.now();
 	}
 
-	observing(result: CommandSuccess, tabId: string, activity?: PageActivity) {
+	confirm(result: Response, signal: AbortSignal): ActionTiming | undefined {
+		if (
+			this.startedAt === undefined ||
+			this.result ||
+			!result.ok ||
+			signal.aborted
+		)
+			return;
 		this.result = result;
+		return { startedAt: this.startedAt, completedAt: performance.now() };
+	}
+
+	observing(tabId: string, activity?: PageActivity) {
 		this.observedTab = tabId;
 		this.activity = activity;
 	}
@@ -39,7 +50,7 @@ export class ActionProgress {
 	finish() {
 		// A driver error reaches the socket after disposal, a hard deadline can
 		// reach it earlier. Keep pending request descriptions across disposal.
-		if (!this.result) this.network = this.activity?.summary(0);
+		if (!this.observedTab) this.network = this.activity?.summary(0);
 		this.activity = undefined;
 	}
 
@@ -47,18 +58,23 @@ export class ActionProgress {
 		if (response.ok || response.report) return response;
 		const tabId = this.tabId;
 		const result = this.result;
-		const observation: Observation | undefined = this.observedTab
+		const network = this.network ?? this.activity?.summary(0);
+		const target = this.observedTab ?? (network && tabId);
+		const observation: Observation | undefined = target
 			? {
-					tabId: this.observedTab,
-					status: result ? "timeout" : "skipped",
-					network: this.network ?? this.activity?.summary(0),
+					tabId: target,
+					status: this.observedTab ? "timeout" : "skipped",
+					network,
 				}
 			: undefined;
 		const report =
 			result && tabId
 				? completedAction(result, true, { tabId, observation })
 				: jsonResponse({
-						action: { tabId, status: this.started ? "unknown" : "not-started" },
+						action: {
+							tabId,
+							status: this.startedAt === undefined ? "not-started" : "unknown",
+						},
 						observation,
 					});
 		return { ...response, report };
