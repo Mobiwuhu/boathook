@@ -125,8 +125,8 @@ function mockPage({
 		frame,
 		on,
 		off,
-		emitAction(kind: "click" | "key") {
-			bindingHandler?.({ frame }, kind);
+		emitAction(kind: "click" | "key", label?: string) {
+			bindingHandler?.({ frame }, label ? { kind, label } : kind);
 		},
 		emitLoad() {
 			for (const listener of loadListeners) listener();
@@ -842,31 +842,58 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			expect(
 				(
 					await run(
-						["start", "--size", "160x120", "--fps", "6", "--cursor"],
+						[
+							"start",
+							"--size",
+							"160x120",
+							"--fps",
+							"6",
+							"--cursor",
+							"--title",
+							"BASE-01 Save Rule",
+						],
 						obj.page,
 					)
 				).ok,
 			).toBe(true);
 
 			setSystemTime(t0 + 500);
-			obj.emitAction("click");
+			obj.emitAction("click", "click Save Rule");
 			setSystemTime(t0 + 2000);
 			obj.emitAction("key");
 			setSystemTime(t0 + 2400);
 			obj.emitAction("key");
 			setSystemTime(t0 + 3800);
-			video.recordAction(obj.page, "cmd");
+			video.recordAction(obj.page, "cmd", "select #priority", t0 + 3600);
 			setSystemTime(t0 + 4200);
-			obj.emitLoad();
+			expect(await run(["mark", "Verify persisted row"])).toMatchObject({
+				ok: true,
+				data: { t: 4.2, label: "Verify persisted row" },
+			});
 
 			setSystemTime(t0 + 5000);
 			const out = join(directory, "actions-meta.mp4");
 			const stopRes = (await run(["stop", "--out", out])) as {
 				ok: boolean;
-				data: { actionTimestamps?: number[] };
+				data: {
+					title?: string;
+					actionTimestamps?: number[];
+					actions?: Array<{
+						at: number;
+						t: number;
+						kind: string;
+						label: string;
+					}>;
+				};
 			};
 			expect(stopRes.ok).toBe(true);
-			expect(stopRes.data.actionTimestamps).toEqual([1, 2.9, 4.6]);
+			expect(stopRes.data.title).toBe("BASE-01 Save Rule");
+			expect(stopRes.data.actionTimestamps).toEqual([1, 2.9, 4.3]);
+			expect(stopRes.data.actions).toEqual([
+				{ at: 0.5, t: 1, kind: "click", label: "click Save Rule" },
+				{ at: 2, t: 2.9, kind: "key", label: "type" },
+				{ at: 3.6, t: 4.3, kind: "mark", label: "Verify persisted row" },
+			]);
 			expect(obj.off).toHaveBeenCalledTimes(1);
 
 			expect(await videoDimensions(Bun.file(out), "avc")).toEqual({
@@ -880,7 +907,7 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 					"-v",
 					"error",
 					"-show_entries",
-					"format_tags=boathook_actions",
+					"format_tags=title,boathook_actions",
 					"-of",
 					"json",
 					out,
@@ -889,10 +916,20 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			);
 			expect(info.status).toBe(0);
 			const parsed = JSON.parse(info.stdout) as {
-				format?: { tags?: { boathook_actions?: string } };
+				format?: { tags?: { title?: string; boathook_actions?: string } };
 			};
+			expect(parsed.format?.tags?.title).toBe("BASE-01 Save Rule");
 			expect(JSON.parse(parsed.format?.tags?.boathook_actions ?? "{}")).toEqual(
-				{ v: 1, t: [1, 2.9, 4.6] },
+				{
+					v: 2,
+					title: "BASE-01 Save Rule",
+					t: [1, 2.9, 4.3],
+					actions: [
+						{ at: 0.5, t: 1, k: "click", l: "click Save Rule" },
+						{ at: 2, t: 2.9, k: "key", l: "type" },
+						{ at: 3.6, t: 4.3, k: "mark", l: "Verify persisted row" },
+					],
+				},
 			);
 		} finally {
 			setSystemTime();

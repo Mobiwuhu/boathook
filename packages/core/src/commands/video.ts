@@ -17,9 +17,10 @@ import {
 	type VideoLifecycle,
 } from "../artifacts/video-cursor.ts";
 import {
+	type ActionEntry,
 	type ActionEvent,
 	type ActionEventKind,
-	computeActionTimestamps,
+	computeActionEntries,
 	exportVideo,
 	requireFfmpeg,
 	videoContentType,
@@ -36,6 +37,7 @@ type Size = { width: number; height: number };
 export type StartVideoOptions = {
 	fps?: number;
 	cursor?: boolean;
+	title?: string;
 	signal?: AbortSignal;
 };
 
@@ -44,13 +46,16 @@ type SavedVideo = {
 	path: string;
 	elapsed: number;
 	sizeBytes: number;
+	title?: string;
 	actionTimestamps?: number[];
+	actions?: ActionEntry[];
 };
 type Recording = {
 	confirmed: boolean;
 	page: Page;
 	startedAt: number;
 	staging: string;
+	title?: string;
 	actionEvents: ActionEvent[];
 	started: ReturnType<typeof begin>;
 	finishing?: Promise<SavedVideo>;
@@ -74,7 +79,7 @@ async function begin(
 	page: Page,
 	path: string,
 	lifecycle: VideoLifecycle,
-	onAction: (kind: ActionEventKind) => void,
+	onAction: (kind: ActionEventKind, label?: string) => void,
 	size?: Size,
 	{ signal, fps, cursor: showCursor }: StartVideoOptions = {},
 ) {
@@ -90,7 +95,9 @@ async function begin(
 	let nav: { dispose: () => Promise<void> } | undefined;
 	try {
 		signal?.throwIfAborted();
-		nav = await attachPageLoadTracker(page, lifecycle, () => onAction("nav"));
+		nav = await attachPageLoadTracker(page, lifecycle, (label) =>
+			onAction("nav", label),
+		);
 		signal?.throwIfAborted();
 		const cursor = showCursor
 			? await attachCursorOverlay(page, lifecycle, signal, onAction)
@@ -123,11 +130,38 @@ export function createVideoState({
 			);
 	}
 
-	function recordAction(page: Page, kind: ActionEventKind = "cmd"): void {
-		if (!recording?.confirmed || recording.page !== page) return;
+	function markAction(label: string): { t: number; label: string } | undefined {
+		if (!recording?.confirmed) return;
+		const clean = label.replace(/\s+/g, " ").trim().slice(0, 64);
+		if (!clean) return;
+		const tMs = Math.max(0, Date.now() - recording.startedAt);
 		recording.actionEvents.push({
-			t: Math.max(0, Date.now() - recording.startedAt),
+			t: tMs,
+			at: tMs,
+			kind: "mark",
+			label: clean,
+		});
+		return { t: Math.round(tMs / 10) / 100, label: clean };
+	}
+
+	function recordAction(
+		page: Page,
+		kind: ActionEventKind = "cmd",
+		label?: string,
+		startedAtMs?: number,
+	): void {
+		if (!recording?.confirmed || recording.page !== page) return;
+		const now = Date.now();
+		const t = Math.max(0, now - recording.startedAt);
+		const at =
+			startedAtMs !== undefined
+				? Math.max(0, Math.min(t, startedAtMs - recording.startedAt))
+				: undefined;
+		recording.actionEvents.push({
+			t,
+			...(at !== undefined ? { at } : {}),
 			kind,
+			...(label ? { label } : {}),
 		});
 	}
 
@@ -142,17 +176,20 @@ export function createVideoState({
 		const staging = join(directory, `.recording-${randomUUID()}`);
 		const startedAt = Date.now();
 		const actionEvents: ActionEvent[] = [];
-		const pushAction = (kind: ActionEventKind) => {
+		const pushAction = (kind: ActionEventKind, label?: string) => {
 			actionEvents.push({
 				t: Math.max(0, Date.now() - startedAt),
 				kind,
+				...(label ? { label } : {}),
 			});
 		};
+		const title = options?.title?.trim() || undefined;
 		const current: Recording = {
 			confirmed: false,
 			page,
 			startedAt,
 			staging,
+			...(title ? { title } : {}),
 			actionEvents,
 			started: begin(
 				page,
@@ -200,23 +237,25 @@ export function createVideoState({
 			}
 			const sourceDuration = await videoDurationSeconds(Bun.file(source));
 			const durationSeconds = sourceDuration ?? Math.max(elapsedMs / 1000, 0.5);
-			const actionTimestamps = computeActionTimestamps(
+			const actions = computeActionEntries(
 				current.actionEvents,
 				durationSeconds,
 			);
+			const actionTimestamps = actions.map((entry) => entry.t);
 			const result = await exportVideo({
 				source,
 				out: path,
 				ffmpeg,
 				signal,
-				actionTimestamps:
-					actionTimestamps.length > 0 ? actionTimestamps : undefined,
+				title: current.title,
+				actions: actions.length > 0 ? actions : undefined,
 			});
 			saved = {
 				path,
 				elapsed: Math.floor(elapsedMs / 1000),
 				...result,
-				...(actionTimestamps.length > 0 ? { actionTimestamps } : {}),
+				...(current.title ? { title: current.title } : {}),
+				...(actionTimestamps.length > 0 ? { actionTimestamps, actions } : {}),
 			};
 		} catch (error) {
 			if (!Bun.file(source).size) throw error;
@@ -278,6 +317,7 @@ export function createVideoState({
 		start,
 		finish,
 		interrupt,
+		markAction,
 		recordAction,
 		status(json = false): Response {
 			if (json) {
@@ -362,6 +402,7 @@ export async function startVideo(
 		const extras = {
 			...(options?.fps !== undefined ? { fps: options.fps } : {}),
 			...(options?.cursor ? { cursor: true } : {}),
+			...(options?.title?.trim() ? { title: options.title.trim() } : {}),
 		};
 		if (shared) {
 			await video.start(page, undefined, options);
@@ -404,6 +445,35 @@ function videoAttachment(path: string) {
 	};
 }
 
+export function markVideo(
+	video: ReturnType<typeof createVideoState>,
+	label: string,
+	json = false,
+): Response {
+	const clean = label.replace(/\s+/g, " ").trim();
+	if (!clean) {
+		return {
+			ok: false,
+			error: t("commands.video.markLabelRequired"),
+		};
+	}
+	const entry = video.markAction(clean);
+	if (!entry) {
+		return {
+			ok: false,
+			error: t("commands.video.noVideoRecordingInProgressStart"),
+		};
+	}
+	if (json) return jsonResponse(entry);
+	return {
+		ok: true,
+		data: t("commands.video.videoMarkedS", {
+			label: entry.label,
+			time: entry.t.toFixed(2),
+		}),
+	};
+}
+
 export async function stopVideo(
 	video: ReturnType<typeof createVideoState>,
 	out?: string,
@@ -424,8 +494,12 @@ export async function stopVideo(
 					size: file.size,
 					sizeBytes: file.sizeBytes,
 					elapsedSeconds: file.elapsed,
+					...(file.title ? { title: file.title } : {}),
 					...(file.actionTimestamps?.length
-						? { actionTimestamps: file.actionTimestamps }
+						? {
+								actionTimestamps: file.actionTimestamps,
+								actions: file.actions,
+							}
 						: {}),
 				})
 			: {

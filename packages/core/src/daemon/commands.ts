@@ -78,6 +78,82 @@ async function attachPageDiagnostics(
 	await watchActivation(client, tab).catch(() => {});
 }
 
+const SAFE_TARGET_COMMANDS = new Set([
+	"click",
+	"dblclick",
+	"hover",
+	"focus",
+	"check",
+	"uncheck",
+	"select",
+	"fill",
+	"type",
+	"clear",
+	"scroll",
+]);
+const SAFE_PRESS_KEYS = new Set([
+	"Enter",
+	"Escape",
+	"Tab",
+	"Backspace",
+	"Delete",
+	"Space",
+	"ArrowUp",
+	"ArrowDown",
+	"ArrowLeft",
+	"ArrowRight",
+]);
+
+function describePageAction(request: Request): string {
+	const cmd = request.cmd;
+	const args = request.fields?.args ?? {};
+	const options = request.fields?.options ?? {};
+	if (cmd === "goto") {
+		const rawUrl =
+			typeof args.url === "string"
+				? args.url
+				: typeof request.args[0] === "string"
+					? request.args[0]
+					: undefined;
+		if (rawUrl) {
+			try {
+				const path = new URL(rawUrl).pathname || "/";
+				return `goto ${path.slice(0, 32)}`;
+			} catch {
+				return "goto";
+			}
+		}
+		return "goto";
+	}
+	if (cmd === "press") {
+		const rawKey =
+			typeof args.key === "string"
+				? args.key
+				: typeof request.args[0] === "string"
+					? request.args[0]
+					: undefined;
+		return rawKey && SAFE_PRESS_KEYS.has(rawKey) ? `press ${rawKey}` : "press";
+	}
+	const named = typeof options.name === "string" ? options.name.trim() : "";
+	if (named) {
+		const clean = named.replace(/\s+/g, " ").slice(0, 28);
+		return `${cmd} ${clean}`;
+	}
+	if (SAFE_TARGET_COMMANDS.has(cmd)) {
+		const rawTarget =
+			typeof args.target === "string"
+				? args.target
+				: typeof args.selector === "string"
+					? args.selector
+					: typeof request.args[0] === "string"
+						? request.args[0]
+						: "";
+		const cleanTarget = rawTarget.replace(/\s+/g, " ").trim().slice(0, 28);
+		if (cleanTarget) return `${cmd} ${cleanTarget}`;
+	}
+	return cmd;
+}
+
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
 	signal.throwIfAborted();
 	if (!remainingMs(executionDeadline))
@@ -202,6 +278,7 @@ export function createSessionCommands(
 		action?: ActionProgress,
 	): Promise<Response> {
 		const page = tabs.page(tab);
+		const actionStartedAt = Date.now();
 		holds.assertCompatible(page, definition.inputUse);
 		const activity =
 			request.observe && observable(definition)
@@ -284,7 +361,12 @@ export function createSessionCommands(
 				definition.effect !== "read" && definition.effect !== "wait";
 			if (!value.ok || (!opened && !activity)) {
 				if (value.ok && mutating)
-					videos.recordAction(browser.expose(page), "cmd");
+					videos.recordAction(
+						browser.expose(page),
+						"cmd",
+						describePageAction(request),
+						actionStartedAt,
+					);
 				return value;
 			}
 			const target = followed ?? tab;
@@ -308,7 +390,13 @@ export function createSessionCommands(
 						),
 					),
 				));
-			if (mutating) videos.recordAction(browser.expose(page), "cmd");
+			if (mutating)
+				videos.recordAction(
+					browser.expose(page),
+					"cmd",
+					describePageAction(request),
+					actionStartedAt,
+				);
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
 				openedTabIds: opened?.openedTabIds,
@@ -391,6 +479,7 @@ export function createSessionCommands(
 			withPage: (run) =>
 				useSelected((tab) =>
 					browser.run(tabs.page(tab), execution, async (signal) => {
+						const startedAtMs = Date.now();
 						const result = await usePage(
 							tab,
 							request,
@@ -404,7 +493,12 @@ export function createSessionCommands(
 							request.cmd !== "screenshot" &&
 							request.cmd !== "trace"
 						) {
-							videos.recordAction(browser.expose(tabs.page(tab)), "cmd");
+							videos.recordAction(
+								browser.expose(tabs.page(tab)),
+								"cmd",
+								describePageAction(request),
+								startedAtMs,
+							);
 						}
 						return result;
 					}),

@@ -36,9 +36,31 @@ function install(name: string) {
 	arrow.append(shape);
 	root.append(arrow);
 
-	function report(kind: "click" | "key") {
+	function sanitizeLabel(target: EventTarget | null): string | undefined {
+		if (!(target instanceof Element)) return;
+		const el = target.closest(
+			'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],label,summary',
+		);
+		if (!el) return;
+		if (
+			el.matches("input,textarea,select,[contenteditable]") ||
+			el.querySelector("input,textarea,select,[contenteditable]")
+		) {
+			const aria = el.getAttribute("aria-label")?.trim();
+			if (!aria) return;
+			const cleanAria = aria.replace(/\s+/g, " ").trim();
+			return cleanAria ? cleanAria.slice(0, 28) : undefined;
+		}
+		const raw = (el.getAttribute("aria-label") || el.textContent || "")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (!raw) return;
+		return raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+	}
+	function report(kind: "click" | "key", label?: string) {
 		const send = (window as unknown as Record<string, unknown>)[name];
-		if (typeof send === "function") void send(kind).catch(() => {});
+		if (typeof send === "function")
+			void send(label ? { kind, label } : kind).catch(() => {});
 	}
 	function paint(event: PointerEvent) {
 		if (!event.isTrusted || event.pointerType !== "mouse") return;
@@ -54,7 +76,8 @@ function install(name: string) {
 		const { clientX: x, clientY: y } = event;
 		arrow.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 0.8 : 1})`;
 		if (event.type === "pointerup") {
-			report("click");
+			const text = sanitizeLabel(event.target);
+			report("click", text ? `click ${text}` : undefined);
 			return;
 		}
 		if (event.type !== "pointerdown") return;
@@ -111,7 +134,7 @@ export async function attachCursorOverlay(
 	page: Page,
 	lifecycle: VideoLifecycle,
 	signal?: AbortSignal,
-	onAction?: (kind: "click" | "key") => void,
+	onAction?: (kind: "click" | "key", label?: string) => void,
 ) {
 	const name = `__boathookCursor_${randomUUID()}`;
 	// CDP can deliver a move directly to an out-of-process frame without
@@ -119,9 +142,24 @@ export async function attachCursorOverlay(
 	let active: Frame | undefined;
 	const resources = new AsyncDisposableStack();
 	const binding = await lifecycle(() =>
-		page.exposeBinding(name, async ({ frame }, kind?: unknown) => {
-			if (kind === "click" || kind === "key") {
-				onAction?.(kind);
+		page.exposeBinding(name, async ({ frame }, payload?: unknown) => {
+			if (payload === "click" || payload === "key") {
+				onAction?.(payload);
+				return;
+			}
+			if (
+				payload &&
+				typeof payload === "object" &&
+				"kind" in payload &&
+				((payload as { kind?: unknown }).kind === "click" ||
+					(payload as { kind?: unknown }).kind === "key")
+			) {
+				const rawLabel = (payload as { label?: unknown }).label;
+				const label =
+					typeof rawLabel === "string" && rawLabel.trim()
+						? rawLabel.trim().slice(0, 40)
+						: undefined;
+				onAction?.((payload as { kind: "click" | "key" }).kind, label);
 				return;
 			}
 			const previous = active;
@@ -169,14 +207,25 @@ export async function attachCursorOverlay(
 export async function attachPageLoadTracker(
 	page: Page,
 	lifecycle: VideoLifecycle,
-	onLoad: () => void,
+	onLoad: (label?: string) => void,
 ) {
 	if (typeof page.on !== "function") {
 		return { dispose: async () => {} };
 	}
 	let active = true;
 	const listener = () => {
-		if (active) onLoad();
+		if (!active) return;
+		let label: string | undefined;
+		try {
+			if (typeof page.url === "function") {
+				const url = new URL(page.url());
+				const path = url.pathname && url.pathname !== "/" ? url.pathname : "/";
+				label = `navigate ${path.slice(0, 30)}`;
+			}
+		} catch {
+			// Ignore non-HTTP or transient URLs.
+		}
+		onLoad(label);
 	};
 	await lifecycle(async () => {
 		page.on("load", listener);
