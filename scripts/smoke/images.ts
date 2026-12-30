@@ -116,21 +116,21 @@ export async function checkImages({
 			);
 		const before = await controls();
 		await cli("video", "start", "--cursor", "--fps", "6");
-		// Sample the white arrow's interior at DPR 2, then move into a sandboxed frame.
+		// Sample the red pointer dot's center at DPR 2, then move into a sandboxed frame.
 		await cli("mouse", "move", "280", "140");
 		await capture("cursor.png");
-		assert.deepEqual(pixel(await png("cursor.png"), 570, 298), [255, 255, 255]);
+		assert.deepEqual(pixel(await png("cursor.png"), 560, 280), [255, 59, 48]);
 		assert.deepEqual(await controls(), before);
 		await cli("mouse", "move", "93", "82");
 		await capture("cursor-child.png");
 		const inChild = await png("cursor-child.png");
-		assert.deepEqual(pixel(inChild, 570, 298), [52, 86, 120]);
-		assert.deepEqual(pixel(inChild, 196, 182), [255, 255, 255]);
+		assert.deepEqual(pixel(inChild, 560, 280), [52, 86, 120]);
+		assert.deepEqual(pixel(inChild, 186, 164), [255, 59, 48]);
 		const saved = await data("video", "stop");
 		assert.ok(saved.sizeBytes > 0);
 		await capture("cursor-stopped.png");
 		assert.deepEqual(
-			pixel(await png("cursor-stopped.png"), 196, 182),
+			pixel(await png("cursor-stopped.png"), 186, 164),
 			[195, 175, 150],
 		);
 		console.log(

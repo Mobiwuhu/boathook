@@ -21,20 +21,46 @@ function install(name: string) {
 		contain: strict !important;
 	`;
 	const root = host.attachShadow({ mode: "closed" });
-	const svg = "http://www.w3.org/2000/svg";
-	const arrow = document.createElementNS(svg, "svg");
-	arrow.style.cssText = /* i18n-technical: Pointer CSS */ `
-		position: absolute; top: 0; left: 0; width: 22px; height: 26px;
-		transform-origin: 0 0; filter: drop-shadow(0 1px 1px #0008);
+	const pointer = document.createElement("div");
+	pointer.style.cssText = /* i18n-technical: Pointer CSS */ `
+		position: absolute; top: 0; left: 0; box-sizing: content-box;
+		width: 16px; height: 16px; margin: -10px;
+		border: 2px solid #ffffff; border-radius: 50%;
+		background: #ff3b30; box-shadow: 0 2px 5px #00000059;
 	`;
-	const shape = document.createElementNS(svg, "path");
-	shape.setAttribute("d", "M1 1 L17 13 L10 14 L6 21 Z");
-	shape.setAttribute("fill", "white");
-	shape.setAttribute("stroke", "black");
-	shape.setAttribute("stroke-width", "1.5");
-	shape.setAttribute("stroke-linejoin", "round");
-	arrow.append(shape);
-	root.append(arrow);
+	root.append(pointer);
+
+	let lastPoint: { x: number; y: number } | undefined;
+	let lastTrail = 0;
+
+	function hide() {
+		lastPoint = undefined;
+		lastTrail = 0;
+		host.remove();
+		while (root.firstChild && root.firstChild !== pointer)
+			root.firstChild.remove();
+	}
+
+	function spawnTrail(
+		px: number,
+		py: number,
+		size: number,
+		alpha: number,
+		duration: number,
+	) {
+		const half = size / 2;
+		const dot = document.createElement("div");
+		dot.style.cssText = /* i18n-technical: Pointer trail CSS */ `
+			position: absolute; left: ${px}px; top: ${py}px;
+			margin: ${-half}px; width: ${size}px; height: ${size}px;
+			border-radius: 50%; background: #ff3b30;
+		`;
+		root.prepend(dot);
+		dot.animate(
+			{ transform: ["scale(1)", "scale(0.35)"], opacity: [alpha, 0] },
+			{ duration, easing: "ease-out" },
+		).onfinish = () => dot.remove();
+	}
 
 	function sanitizeLabel(target: EventTarget | null): string | undefined {
 		if (!(target instanceof Element)) return;
@@ -65,7 +91,7 @@ function install(name: string) {
 	function paint(event: PointerEvent) {
 		if (!event.isTrusted || event.pointerType !== "mouse") return;
 		if (event.type === "pointerout") {
-			if (!event.relatedTarget) host.remove();
+			if (!event.relatedTarget) hide();
 			return;
 		}
 		if (!host.isConnected) {
@@ -74,7 +100,36 @@ function install(name: string) {
 			if (typeof claim === "function") void claim().catch(() => {});
 		}
 		const { clientX: x, clientY: y } = event;
-		arrow.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 0.8 : 1})`;
+		pointer.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 1.18 : 1})`;
+		if (event.type === "pointermove") {
+			if (lastPoint) {
+				const dx = x - lastPoint.x;
+				const dy = y - lastPoint.y;
+				const dist = Math.hypot(dx, dy);
+				const now = performance.now();
+				if (dist >= 24) {
+					const span = Math.min(dist, 160);
+					const ux = dx / dist;
+					const uy = dy / dist;
+					for (let k = 3; k >= 1; k--) {
+						const offset = (span * k) / 4;
+						spawnTrail(
+							x - ux * offset,
+							y - uy * offset,
+							9 - k * 1.3,
+							0.52 - k * 0.1,
+							380 - k * 45,
+						);
+					}
+					lastTrail = now;
+				} else if (dist >= 8 && now - lastTrail >= 35) {
+					spawnTrail(lastPoint.x, lastPoint.y, 8, 0.45, 320);
+					lastTrail = now;
+				}
+			}
+			lastPoint = { x, y };
+			return;
+		}
 		if (event.type === "pointerup") {
 			const text = sanitizeLabel(event.target);
 			report("click", text ? `click ${text}` : undefined);
@@ -84,13 +139,13 @@ function install(name: string) {
 		const ring = document.createElement("div");
 		ring.style.cssText = /* i18n-technical: Click ripple CSS */ `
 			position: absolute; left: ${x}px; top: ${y}px;
-			margin: -32px; width: 64px; height: 64px; box-sizing: border-box;
-			border: 2px solid #60a5fa; border-radius: 50%; background: #60a5fa80;
+			margin: -36px; width: 72px; height: 72px; box-sizing: border-box;
+			border: 3px solid #ff3b30; border-radius: 50%; background: #ff3b3048;
 		`;
 		root.prepend(ring);
 		ring.animate(
-			{ transform: ["scale(0)", "scale(1)"], opacity: [0.8, 0] },
-			400,
+			{ transform: ["scale(0.28)", "scale(1)"], opacity: [0.92, 0] },
+			{ duration: 500, easing: "ease-out" },
 		).onfinish = () => ring.remove();
 	}
 	for (const type of [
@@ -113,12 +168,12 @@ function install(name: string) {
 		},
 		options,
 	);
-	window.addEventListener(`${name}-hide`, () => host.remove(), options);
+	window.addEventListener(`${name}-hide`, hide, options);
 	window.addEventListener(
 		name,
 		() => {
 			controller.abort();
-			host.remove();
+			hide();
 		},
 		options,
 	);
