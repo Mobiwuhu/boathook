@@ -55,6 +55,7 @@ export type Request = {
 	args: string[];
 	cwd?: string;
 	tab?: string;
+	step?: string;
 	snapshotId?: string;
 	inputHold?: string;
 	observe?: boolean;
@@ -105,6 +106,7 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		"cmd" in obj ||
 		"args" in obj ||
 		("observe" in obj && typeof obj.observe !== "boolean") ||
+		("step" in obj && (typeof obj.step !== "string" || !obj.step.trim())) ||
 		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
 	)
 		throw new Error(t("ipc.protocol.expectedCommandPathAndNamedInput"));
@@ -117,6 +119,8 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		...(obj.observe === true && { observe: true }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
+		...(typeof obj.step === "string" &&
+			obj.step.trim() && { step: obj.step.trim().slice(0, 64) }),
 		...(typeof obj.inputHold === "string" && { inputHold: obj.inputHold }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,

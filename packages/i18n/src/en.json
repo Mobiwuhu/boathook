@@ -162,6 +162,7 @@
 	"cli.options.inputPressIdCurrentTab": "Input press ID for the current tab",
 	"cli.options.outputJsonResponse": "Output JSON response",
 	"cli.options.snapshotIdElementNumber": "Snapshot ID for the element number",
+	"cli.options.stepLabelForActiveVideo": "Semantic step label recorded into active video metadata",
 	"cli.options.targetSessionName": "Target session name",
 	"cli.options.targetTabNameOrId": "Target tab name or ID",
 	"cli.options.templateLoginDraftOperate": "Template login draft to operate on",

@@ -7,7 +7,7 @@ import { writeArtifactFile } from "./store.ts";
 
 type Size = { width: number; height: number };
 
-export type ActionEventKind = "click" | "key" | "nav" | "cmd" | "mark";
+export type ActionEventKind = "click" | "key" | "nav" | "cmd" | "mark" | "step";
 
 export type ActionEvent = {
 	t: number;
@@ -35,6 +35,8 @@ function defaultActionLabel(kind: ActionEventKind): string {
 			return "action";
 		case "mark":
 			return "mark";
+		case "step":
+			return "step";
 	}
 }
 
@@ -42,13 +44,17 @@ function isSelectorStyleClick(label: string): boolean {
 	return /^click\s+[#.[@]/.test(label);
 }
 
+function isSemanticKind(kind: ActionEventKind): boolean {
+	return kind === "step" || kind === "mark";
+}
+
 function chooseMergedLabel(
 	prev: ActionEntry,
 	next: ActionEntry,
 ): { kind: ActionEventKind; label: string } {
-	// Explicit user/agent `video mark` labels always take precedence.
-	if (next.kind === "mark") return { kind: next.kind, label: next.label };
-	if (prev.kind === "mark") return { kind: prev.kind, label: prev.label };
+	// Explicit model/user semantic labels (`--step` or `video mark`) always win.
+	if (isSemanticKind(next.kind)) return { kind: next.kind, label: next.label };
+	if (isSemanticKind(prev.kind)) return { kind: prev.kind, label: prev.label };
 	// Prefer a human-readable browser click label ("click + New Rule") over a raw CSS/ref selector ("click #btn-new-rule").
 	if (
 		prev.kind === "click" &&
@@ -135,7 +141,7 @@ export function computeActionEntries(
 		const settleOffset =
 			cluster.kind === "mark"
 				? 100
-				: cluster.kind === "cmd"
+				: cluster.kind === "cmd" || cluster.kind === "step"
 					? 250
 					: cluster.kind === "nav"
 						? 400
@@ -151,7 +157,7 @@ export function computeActionEntries(
 			t: Math.round(targetMs / 10) / 100,
 			kind: cluster.kind,
 			label:
-				(cluster.label ?? "").replace(/\s+/g, " ").trim().slice(0, 48) ||
+				(cluster.label ?? "").replace(/\s+/g, " ").trim().slice(0, 64) ||
 				defaultActionLabel(cluster.kind),
 		});
 	}

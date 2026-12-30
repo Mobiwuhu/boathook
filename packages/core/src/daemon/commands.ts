@@ -359,14 +359,19 @@ export function createSessionCommands(
 			}
 			const mutating =
 				definition.effect !== "read" && definition.effect !== "wait";
+			const stepLabel = request.step?.trim() || undefined;
+			const shouldRecord = value.ok && (Boolean(stepLabel) || mutating);
+			const recordNow = () => {
+				if (!shouldRecord) return;
+				videos.recordAction(
+					browser.expose(page),
+					stepLabel ? "step" : "cmd",
+					stepLabel ?? describePageAction(request),
+					actionStartedAt,
+				);
+			};
 			if (!value.ok || (!opened && !activity)) {
-				if (value.ok && mutating)
-					videos.recordAction(
-						browser.expose(page),
-						"cmd",
-						describePageAction(request),
-						actionStartedAt,
-					);
+				recordNow();
 				return value;
 			}
 			const target = followed ?? tab;
@@ -390,13 +395,7 @@ export function createSessionCommands(
 						),
 					),
 				));
-			if (mutating)
-				videos.recordAction(
-					browser.expose(page),
-					"cmd",
-					describePageAction(request),
-					actionStartedAt,
-				);
+			recordNow();
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
 				openedTabIds: opened?.openedTabIds,
@@ -487,16 +486,18 @@ export function createSessionCommands(
 							keepsSnapshot,
 							run,
 						);
+						const stepLabel = request.step?.trim() || undefined;
 						if (
-							!keepsSnapshot &&
 							request.cmd !== "video" &&
-							request.cmd !== "screenshot" &&
-							request.cmd !== "trace"
+							(Boolean(stepLabel) ||
+								(!keepsSnapshot &&
+									request.cmd !== "screenshot" &&
+									request.cmd !== "trace"))
 						) {
 							videos.recordAction(
 								browser.expose(tabs.page(tab)),
-								"cmd",
-								describePageAction(request),
+								stepLabel ? "step" : "cmd",
+								stepLabel ?? describePageAction(request),
 								startedAtMs,
 							);
 						}
@@ -708,16 +709,32 @@ export function createSessionCommands(
 			};
 		return onTab(pinned, (tab) => (execution) => {
 			const page = tabs.page(tab);
-			return browser.run(page, execution, (signal) =>
-				usePage(tab, pinned, { ...execution, signal }, true, () =>
-					browser.withPageDispatch(
-						() => {
-							tab.identity.refs.snapshotId = undefined;
-						},
-						() => plugin.run({ request: pinned, ...execution, signal, page }),
-					),
-				),
-			);
+			const startedAtMs = Date.now();
+			return browser.run(page, execution, async (signal) => {
+				const result = await usePage(
+					tab,
+					pinned,
+					{ ...execution, signal },
+					true,
+					() =>
+						browser.withPageDispatch(
+							() => {
+								tab.identity.refs.snapshotId = undefined;
+							},
+							() => plugin.run({ request: pinned, ...execution, signal, page }),
+						),
+				);
+				const stepLabel = pinned.step?.trim() || undefined;
+				if (stepLabel && result.ok) {
+					videos.recordAction(
+						browser.expose(page),
+						"step",
+						stepLabel,
+						startedAtMs,
+					);
+				}
+				return result;
+			});
 		});
 	}
 

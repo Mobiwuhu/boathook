@@ -329,7 +329,7 @@ boathook --session qa viewport set 640 480 2
 
 用 `video start --cursor` 显示白色鼠标指针和蓝色点击波纹。录制中的标签页会添加临时浮层，录像和期间的截图都能看到指针。浮层不拦截点击，不进入可访问性快照，停录时自动移除。录制 WebM 无需安装系统 FFmpeg，开启光标也一样。
 
-录制期间若发生页面变更命令、点击、输入（仅记录时间戳，不采集按键内容或文本）、页面加载或显式 `video mark "<步骤名>"` 打点，停录时 `video stop --json` 会返回操作完成后稳定时间点 `data.actionTimestamps` 与结构化步骤列表 `data.actions`（含触发时间 `at`、稳定时间 `t`、类型与脱敏操作名）。通过 `video start --title "..."` 指定的标题也会一并写入 MP4 标准 `title` 与容器标签 `boathook_actions`（`{"v":2,"title":...,"t":[...],"actions":[...]}`），便于下游工具直接按操作节点抽帧或脚本化合成带步骤进度条的新视频，无需额外旁路文件。
+录制期间可在任意浏览器命令上附加全局参数 `--step "<语义化步骤名>"`（或使用 `video mark "<步骤名>"` 独立打点），配合自动捕获的页面变更命令、点击、输入（仅记录时间戳，不采集按键内容或文本）与页面加载，停录时 `video stop --json` 会返回操作完成后稳定时间点 `data.actionTimestamps` 与结构化步骤列表 `data.actions`（含触发时间 `at`、稳定时间 `t`、类型与步骤名，显式 `--step` / `video mark` 优先）。通过 `video start --title "..."` 指定的标题也会一并写入 MP4 标准 `title` 与容器标签 `boathook_actions`（`{"v":2,"title":...,"t":[...],"actions":[...]}`），便于下游工具直接按操作节点抽帧或脚本化合成带步骤进度条的新视频，无需额外旁路文件。
 
 发行包自带支持 libx264 的 FFmpeg，可直接导出 MP4，同一程序也用于录制 WebM。需要换用其他编码器时，在启动会话前用 `BOATHOOK_FFMPEG` 指定。源码运行时使用 PATH 中的 `ffmpeg`。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
 

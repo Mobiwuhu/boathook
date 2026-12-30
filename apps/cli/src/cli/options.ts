@@ -42,6 +42,11 @@ const globals = {
 			description: [text(t("cli.options.targetTabNameOrId"))],
 		}),
 	),
+	step: optional(
+		option("--step", nonEmpty, {
+			description: [text(t("cli.options.stepLabelForActiveVideo"))],
+		}),
+	),
 	snapshotId: optional(
 		option("--snapshot-id", "--snapshotId", nonEmpty, {
 			description: [text(t("cli.options.snapshotIdElementNumber"))],

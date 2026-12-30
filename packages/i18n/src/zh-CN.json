@@ -162,6 +162,7 @@
 	"cli.options.inputPressIdCurrentTab": "当前标签页的输入按压 ID",
 	"cli.options.outputJsonResponse": "输出 JSON 回执",
 	"cli.options.snapshotIdElementNumber": "元素编号所属的快照 ID",
+	"cli.options.stepLabelForActiveVideo": "记录到当前录屏元数据中的语义化步骤名称",
 	"cli.options.targetSessionName": "目标会话名称",
 	"cli.options.targetTabNameOrId": "目标标签页名称或 ID",
 	"cli.options.templateLoginDraftOperate": "要操作的模板登录草稿",
