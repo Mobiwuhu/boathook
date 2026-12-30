@@ -42,6 +42,7 @@
         "@axe-core/playwright": "catalog:",
         "@boathook/i18n": "workspace:*",
         "@boathook/plugin-sdk": "workspace:*",
+        "@logtape/logtape": "catalog:",
         "@npmcli/arborist": "catalog:",
         "@npmcli/config": "catalog:",
         "diff": "catalog:",
@@ -95,6 +96,7 @@
     "@axe-core/playwright": "^4.11.1",
     "@biomejs/biome": "^2.4.6",
     "@eslint-community/regexpp": "4.12.3",
+    "@logtape/logtape": "2.4.3",
     "@npmcli/arborist": "10.0.5",
     "@npmcli/config": "11.2.1",
     "@optique/core": "1.4.0",
@@ -168,6 +170,8 @@
     "@isaacs/nonrecursive-glob-match": ["@isaacs/nonrecursive-glob-match@1.1.9", "", {}, "sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA=="],
 
     "@isaacs/string-locale-compare": ["@isaacs/string-locale-compare@1.1.0", "", {}, "sha512-SQ7Kzhh9+D+ZW9MA0zkYv3VXhIDNx+LzM6EJ+/65I3QY+enU6Itte7E5XX7EWrqLW2FN4n06GWzBnPoC3th2aQ=="],
+
+    "@logtape/logtape": ["@logtape/logtape@2.4.3", "", {}, "sha512-EkXZ9QjKT3yTeA3HN3eCNlMJ0heTx3+WIC1RUAH68qvkqIZRwIbRSBzM7vBXSjtf4qSON9h0j9X1gvQeIywr+w=="],
 
     "@npmcli/agent": ["@npmcli/agent@5.0.2", "", { "dependencies": { "agent-base": "^9.0.0", "http-proxy-agent": "^9.0.0", "https-proxy-agent": "^9.0.0", "lru-cache": "^11.2.1", "socks-proxy-agent": "^10.0.0" } }, "sha512-EkzGmEsgbQ1rqWkRJe2P0oQHx/ylZozDUNPMXCklLuSFL3GY+QyEfBUjhjCsgGXzh4OGpnHvkboSQgczjP/jJg=="],
 

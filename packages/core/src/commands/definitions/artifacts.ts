@@ -11,6 +11,7 @@ import {
 	TRACE_ARTIFACT_KIND,
 	VIDEO_ARTIFACT_KIND,
 } from "../../artifacts/store.ts";
+import { videoLabel } from "../../ipc/protocol.ts";
 import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
 import { traceStatus } from "../queries.ts";
@@ -246,9 +247,7 @@ export const artifactsCommands = {
 					size: z.string().optional(),
 					fps: z.string().optional(),
 					cursor: z.boolean().optional(),
-					title: z
-						.string()
-						.min(1)
+					title: videoLabel
 						.optional()
 						.describe(t("help.artifacts.videoTitleMetadata")),
 				}),
@@ -294,7 +293,7 @@ export const artifactsCommands = {
 				description: t("help.artifacts.markVideoStepLabel"),
 				keepsSnapshot: true,
 				args: z.object({
-					label: z.string().min(1),
+					label: videoLabel,
 				}),
 				run: ({ input, videoState, request }) =>
 					markVideo(videoState, input.args.label, request.json),

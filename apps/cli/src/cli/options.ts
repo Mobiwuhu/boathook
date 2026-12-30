@@ -3,6 +3,7 @@ import {
 	MAX_TIMEOUT_MS,
 	parseProfileName,
 	profileNameSchema,
+	videoLabel,
 } from "@boathook/core/client";
 import { t } from "@boathook/i18n";
 import { CommandError } from "@boathook/plugin-sdk";
@@ -43,7 +44,7 @@ const globals = {
 		}),
 	),
 	step: optional(
-		option("--step", nonEmpty, {
+		option("--step", zod(videoLabel, { placeholder: "" }), {
 			description: [text(t("cli.options.stepLabelForActiveVideo"))],
 		}),
 	),

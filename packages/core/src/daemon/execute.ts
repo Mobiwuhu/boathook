@@ -498,6 +498,7 @@ export async function startServer(
 									run({
 										...execution,
 										noticeDialog,
+										completed: trace.completed,
 										signal: AbortSignal.any([execution.signal, client.signal]),
 									}),
 								execute,

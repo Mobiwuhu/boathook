@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@boathook/i18n";
 import type { Response } from "../ipc/result.ts";
+import type { ActionSink, ActionTiming } from "../runtime/action.ts";
 import type { createLogger } from "../runtime/logger.ts";
 import { sessionEventData } from "../session/events.ts";
 
@@ -29,6 +30,17 @@ export function commandLogger(
 		}
 		phase("queued");
 		return {
+			completed({ startedAt, completedAt }: ActionTiming, sink?: ActionSink) {
+				logger.event(
+					/* i18n-technical: Structured event key */ "action.completed",
+					{
+						instanceId,
+						...trace,
+						durationMs: Math.round(completedAt - startedAt),
+					},
+					sink && (() => sink({ ...trace, startedAt, completedAt })),
+				);
+			},
 			notStarted() {
 				if (!started) phase("not-started");
 			},

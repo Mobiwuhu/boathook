@@ -25,13 +25,17 @@ export async function checkImages({
 	sessions,
 }: Harness) {
 	const headers = { "Content-Type": "text/html; charset=utf-8" };
+	const privatePage =
+		'<!doctype html><button id="private-id">Save<span hidden>private-text</span></button><button aria-label="private-aria">Confirm</button>';
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: (request) =>
-			new Response(new URL(request.url).pathname === "/child" ? child : html, {
-				headers,
-			}),
+		fetch(request) {
+			const { pathname } = new URL(request.url);
+			if (pathname === "/private-path")
+				return new Response(privatePage, { headers });
+			return new Response(pathname === "/child" ? child : html, { headers });
+		},
 	});
 	const name = "images";
 	const scope = ["--session", name];
@@ -52,7 +56,7 @@ export async function checkImages({
 	const leaves = [
 		[
 			["video", "start"],
-			["--size", "--fps", "--cursor"],
+			["--size", "--fps", "--cursor", "--title"],
 		],
 		[
 			["screenshot", "take"],
@@ -116,7 +120,8 @@ export async function checkImages({
 			);
 		const before = await controls();
 		await cli("video", "start", "--cursor", "--fps", "6");
-		// Sample the red pointer dot's center at DPR 2, then move into a sandboxed frame.
+		// A second move in the same document must place the pointer immediately.
+		await cli("mouse", "move", "30", "170");
 		await cli("mouse", "move", "280", "140");
 		await capture("cursor.png");
 		assert.deepEqual(pixel(await png("cursor.png"), 560, 280), [255, 59, 48]);
@@ -306,6 +311,12 @@ export async function checkImages({
 		);
 
 		for (const args of [
+			["video", "start", "--title", "  "],
+			["video", "mark"],
+			["video", "mark", "one", "two"],
+			["--step", "invalid", "video", "start"],
+			["--step", "invalid", "video", "status"],
+			["--step", "invalid", "seo", server.url.href],
 			["screenshot", "take", "--full", "--selector", "#primary"],
 			["screenshot", "take", "--out", "unsupported.webp"],
 			["diff", "screenshot", "--baseline", "a.png", "--output", "a.png"],
@@ -361,6 +372,40 @@ export async function checkImages({
 		assert.equal(await Bun.file(path("region-diff.png")).exists(), true);
 		console.log(
 			"PASS: JSON discovery and help, invalid arguments, and screenshot and comparison actions",
+		);
+		await cli("video", "start", "--cursor");
+		await cli("goto", new URL("/private-path", server.url).href);
+		await cli("click", "#private-id");
+		await cli("--step", "Confirmed", "click", '[aria-label="private-aria"]');
+		const failure = await fail(
+			"--step",
+			"Rejected",
+			"run-code",
+			"async page => { await page.title(); throw new Error('script rejected') }",
+		);
+		assert.match(failure.message, /script rejected/);
+		await cli("--step", "Script", "run-code", "async page => page.title()");
+		await cli("video", "mark", "stop");
+		const { actions } = await data("video", "stop");
+		assert.doesNotMatch(JSON.stringify(actions), /private-/);
+		assert.deepEqual(
+			actions
+				.map(
+					({ kind, label }: { kind: string; label: string }) =>
+						`${kind} ${label}`,
+				)
+				.sort(),
+			[
+				"cmd click",
+				"cmd goto",
+				"mark stop",
+				"nav navigate",
+				"step Confirmed",
+				"step Script",
+			],
+		);
+		console.log(
+			"PASS: cursor recording preserves confirmed steps and markers without page content or failed scripts",
 		);
 	} finally {
 		server.stop(true);

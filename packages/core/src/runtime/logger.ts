@@ -1,84 +1,99 @@
-export type LogLevel = "debug" | "info" | "warn" | "error";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+	configureSync,
+	getLogger,
+	type LogRecord,
+	withConfigSync,
+	withFilter,
+} from "@logtape/logtape";
 
-type LogContext = Record<string, unknown>;
-
-const LEVEL_WEIGHT: Record<LogLevel, number> = {
-	debug: 10,
-	info: 20,
-	warn: 30,
-	error: 40,
-};
-
-function normalizeLevel(input: string | undefined): LogLevel {
-	if (!input) return "info";
-	const lower = input.toLowerCase();
-	if (
-		lower === "debug" ||
-		lower === "info" ||
-		lower === "warn" ||
-		lower === "error"
-	) {
-		return lower;
+function diagnosticLevel() {
+	const level = process.env.BOATHOOK_LOG_LEVEL?.toLowerCase();
+	switch (level) {
+		case "off":
+			return null;
+		case "warn":
+			return "warning";
+		case "error":
+		case "debug":
+			return level;
+		default:
+			return "info";
 	}
-	return "info";
 }
 
-function isJsonFormat(format: string | undefined): boolean {
-	return (format ?? "").toLowerCase() === "json";
-}
-
-export function createLogger() {
-	const minLevel = normalizeLevel(process.env.BOATHOOK_LOG_LEVEL);
-	const jsonLogs = isJsonFormat(process.env.BOATHOOK_LOG_FORMAT);
-
-	function log(level: LogLevel, message: string, context?: LogContext): void {
-		if (LEVEL_WEIGHT[level] < LEVEL_WEIGHT[minLevel]) {
-			return;
-		}
-
-		if (jsonLogs) {
-			const payload = {
-				ts: new Date().toISOString(),
-				level,
-				message,
-				...(context ?? {}),
-			};
+function stderrSink() {
+	const json = process.env.BOATHOOK_LOG_FORMAT?.toLowerCase() === "json";
+	return withFilter(
+		({ level, timestamp, rawMessage, properties }: LogRecord) => {
+			const severity = level === "warning" ? "warn" : level;
+			if (json) {
+				const payload = {
+					ts: new Date(timestamp).toISOString(),
+					level: severity,
+					message: rawMessage,
+					...properties,
+				};
+				process.stderr.write(`${JSON.stringify(payload)}\n`);
+				return;
+			}
+			const context = Object.keys(properties).length
+				? ` ${JSON.stringify(properties)}`
+				: "";
 			process.stderr.write(
-				/* i18n-technical: Emit the JSON log envelope */ `${JSON.stringify(payload)}\n`,
+				`[${severity.toUpperCase()}] ${rawMessage}${context}\n`,
 			);
-			return;
-		}
+		},
+		diagnosticLevel(),
+	);
+}
 
-		const ctx = context ? ` ${JSON.stringify(context)}` : "";
-		process.stderr.write(
-			/* i18n-technical: Stable log line format */ `[${level.toUpperCase()}] ${message}${ctx}\n`,
-		);
-	}
-
+const category = ["boathook", "event"];
+function configureLogging() {
+	const diagnostic = stderrSink();
+	configureSync({
+		contextLocalStorage: new AsyncLocalStorage(),
+		sinks: { diagnostic },
+		loggers: [
+			{ category: "boathook", lowestLevel: "debug", sinks: ["diagnostic"] },
+			// Sink errors can include the original record and exception.
+			{ category: ["logtape", "meta"], lowestLevel: null },
+		],
+	});
+	const logger = getLogger("boathook");
+	const events = getLogger(category);
 	return {
-		debug: (message: string, context?: LogContext) =>
-			log(
-				/* i18n-technical: Machine-readable syntax or value */ "debug",
-				message,
-				context,
-			),
-		info: (message: string, context?: LogContext) =>
-			log(
-				/* i18n-technical: Machine-readable syntax or value */ "info",
-				message,
-				context,
-			),
-		warn: (message: string, context?: LogContext) =>
-			log(
-				/* i18n-technical: Machine-readable syntax or value */ "warn",
-				message,
-				context,
-			),
-		error: (message: string, context?: LogContext) =>
-			log(
-				/* i18n-technical: Machine-readable syntax or value */ "error",
-				message,
-				context,
-			),
+		debug: logger.debug.bind(logger),
+		info: logger.info.bind(logger),
+		warn: logger.warn.bind(logger),
+		error: logger.error.bind(logger),
+		event(
+			name: string,
+			properties: Record<string, unknown>,
+			sink?: () => void,
+		) {
+			const emit = () => events.debug(name, properties);
+			if (!sink) return emit();
+			// Scope the private receiver to one synchronous event, never to an entire command.
+			withConfigSync(
+				{
+					sinks: { diagnostic, receiver: sink },
+					loggers: [
+						{
+							category,
+							lowestLevel: "debug",
+							sinks: ["diagnostic", "receiver"],
+						},
+					],
+				},
+				emit,
+			);
+		},
 	};
+}
+
+let logging: ReturnType<typeof configureLogging> | undefined;
+export function createLogger() {
+	logging ??= configureLogging();
+	return logging;
 }

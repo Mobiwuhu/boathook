@@ -18,6 +18,7 @@ views {
     include
       boathook.daemon.socket,
       boathook.daemon.execution,
+      boathook.daemon.commandLog,
       boathook.daemon.builtins,
       boathook.daemon.scripts,
       boathook.daemon.interception,

@@ -17,7 +17,11 @@ import type {
 	PageInvocation,
 	SessionInvocation,
 } from "../commands/definitions/definition.ts";
-import { observable, readPage } from "../commands/definitions/definition.ts";
+import {
+	invalidArguments,
+	observable,
+	readPage,
+} from "../commands/definitions/definition.ts";
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { runScript } from "../commands/script.ts";
 import { listTabs } from "../commands/tab.ts";
@@ -30,6 +34,7 @@ import {
 	type WireRequest,
 } from "../ipc/protocol.ts";
 import { errorResponse, jsonResponse, type Response } from "../ipc/result.ts";
+import type { ActionSink, ActionTiming } from "../runtime/action.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { remainingMs, waitForResult } from "../runtime/timeout.ts";
 import { ActionProgress, completedAction } from "./action-result.ts";
@@ -41,6 +46,7 @@ import type { CommandExecution as Budget } from "./supervisor.ts";
 
 type CommandExecution = Budget & {
 	noticeDialog?: DialogNotice;
+	completed?: (timing: ActionTiming, sink?: ActionSink) => void;
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
@@ -49,6 +55,10 @@ type CommandPlan =
 				"inspection" | "allowHeldInput"
 			>)
 	| { response: Response | Promise<Response> };
+
+function unsupportedStep(): CommandPlan {
+	return { response: invalidArguments(t("daemon.commands.stepUnsupported")) };
+}
 
 async function attachPageDiagnostics(
 	tab: TabState,
@@ -76,86 +86,6 @@ async function attachPageDiagnostics(
 	await client.send("Network.enable");
 	// Unsupported targets remain listed by opener, without changing selection.
 	await watchActivation(client, tab).catch(() => {});
-}
-
-const SAFE_TARGET_COMMANDS = new Set([
-	"click",
-	"dblclick",
-	"hover",
-	"focus",
-	"check",
-	"uncheck",
-	"select",
-	"fill",
-	"type",
-	"clear",
-	"scroll",
-]);
-const SAFE_PRESS_KEYS = new Set([
-	"Enter",
-	"Escape",
-	"Tab",
-	"Backspace",
-	"Delete",
-	"Space",
-	"ArrowUp",
-	"ArrowDown",
-	"ArrowLeft",
-	"ArrowRight",
-]);
-
-function describePageAction(request: Request): string {
-	const cmd = request.cmd;
-	const args = request.fields?.args ?? {};
-	const options = request.fields?.options ?? {};
-	if (cmd === "goto") {
-		const rawUrl =
-			typeof args.url === "string"
-				? args.url
-				: typeof request.args[0] === "string"
-					? request.args[0]
-					: undefined;
-		if (rawUrl) {
-			try {
-				const parsed = new URL(rawUrl);
-				if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-					const path = parsed.pathname || "/";
-					return `goto ${path.slice(0, 32)}`;
-				}
-				return "goto";
-			} catch {
-				return "goto";
-			}
-		}
-		return "goto";
-	}
-	if (cmd === "press") {
-		const rawKey =
-			typeof args.key === "string"
-				? args.key
-				: typeof request.args[0] === "string"
-					? request.args[0]
-					: undefined;
-		return rawKey && SAFE_PRESS_KEYS.has(rawKey) ? `press ${rawKey}` : "press";
-	}
-	const named = typeof options.name === "string" ? options.name.trim() : "";
-	if (named) {
-		const clean = named.replace(/\s+/g, " ").slice(0, 28);
-		return `${cmd} ${clean}`;
-	}
-	if (SAFE_TARGET_COMMANDS.has(cmd)) {
-		const rawTarget =
-			typeof args.target === "string"
-				? args.target
-				: typeof args.selector === "string"
-					? args.selector
-					: typeof request.args[0] === "string"
-						? request.args[0]
-						: "";
-		const cleanTarget = rawTarget.replace(/\s+/g, " ").trim().slice(0, 28);
-		if (cleanTarget) return `${cmd} ${cleanTarget}`;
-	}
-	return cmd;
 }
 
 function checkBudget({ executionDeadline, signal }: CommandExecution): void {
@@ -273,16 +203,31 @@ export function createSessionCommands(
 		};
 	}
 
+	function beginAction(
+		{ completed, signal }: CommandExecution,
+		action: ActionProgress,
+		target: Page | "session",
+		step?: string,
+		automatic = false,
+	) {
+		const sink = videos.bindAction(target, step, automatic);
+		action.start();
+		return (value: Response) => {
+			const timing = action.confirm(value, signal);
+			if (timing) completed?.(timing, sink);
+			return value;
+		};
+	}
+
 	async function runPage(
 		tab: TabState,
 		request: Request,
 		execution: CommandExecution,
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
-		action?: ActionProgress,
+		action: ActionProgress,
 	): Promise<Response> {
 		const page = tabs.page(tab);
-		const actionStartedAt = Date.now();
 		holds.assertCompatible(page, definition.inputUse);
 		const activity =
 			request.observe && observable(definition)
@@ -291,7 +236,7 @@ export function createSessionCommands(
 		// A write retires its guard before observation. Keep the admitted base ID
 		// for this page only, never for a followed popup.
 		const baseId = tab.identity.refs.snapshotId;
-		action?.bind(tab.identity.id, activity);
+		action.bind(tab.identity.id, activity);
 		try {
 			let recovery: CommandError | undefined;
 			const invoke = () =>
@@ -305,14 +250,22 @@ export function createSessionCommands(
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
-								action?.start();
+								const confirm = beginAction(
+									execution,
+									action,
+									invocation.page,
+									request.step,
+									definition.effect === "activate" ||
+										definition.effect === "change",
+								);
+								// Focus recovery and popup adoption can outlive a successful input.
+								const act = async () => confirm(await run(invocation));
 								const use = definition.inputUse;
-								if (!use) return run(invocation);
+								if (!use) return act();
 								const modifiers =
 									typeof use === "object" && "modifiers" in use
 										? use.modifiers
 										: undefined;
-								const act = () => run(invocation);
 								const result = await invocation.environment.withInputFocus(
 									modifiers?.length ? () => browser.withOrderedInput(act) : act,
 									modifiers,
@@ -361,30 +314,14 @@ export function createSessionCommands(
 					}),
 				};
 			}
-			const mutating =
-				definition.effect !== "read" && definition.effect !== "wait";
-			const stepLabel = request.step?.trim() || undefined;
-			const shouldRecord = value.ok && (Boolean(stepLabel) || mutating);
-			const recordNow = () => {
-				if (!shouldRecord) return;
-				videos.recordAction(
-					browser.expose(page),
-					stepLabel ? "step" : "cmd",
-					stepLabel ?? describePageAction(request),
-					actionStartedAt,
-				);
-			};
-			if (!value.ok || (!opened && !activity)) {
-				recordNow();
-				return value;
-			}
+			if (!value.ok || (!opened && !activity)) return value;
 			const target = followed ?? tab;
 			const observed =
 				activity &&
 				(target === tab || holds.owns(tabs.page(target), request.inputHold))
 					? activity.forPage(target.diagnostics)
 					: undefined;
-			if (activity) action?.observing(value, target.identity.id, observed);
+			if (activity) action.observing(target.identity.id, observed);
 			const observation =
 				activity &&
 				(await observe(target, observed, execution, (observation, read) =>
@@ -399,7 +336,6 @@ export function createSessionCommands(
 						),
 					),
 				));
-			recordNow();
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
 				openedTabIds: opened?.openedTabIds,
@@ -407,7 +343,7 @@ export function createSessionCommands(
 				observation,
 			});
 		} finally {
-			action?.finish();
+			action.finish();
 			activity?.dispose();
 		}
 	}
@@ -481,32 +417,9 @@ export function createSessionCommands(
 			request,
 			withPage: (run) =>
 				useSelected((tab) =>
-					browser.run(tabs.page(tab), execution, async (signal) => {
-						const startedAtMs = Date.now();
-						const result = await usePage(
-							tab,
-							request,
-							{ ...execution, signal },
-							keepsSnapshot,
-							run,
-						);
-						const stepLabel = request.step?.trim() || undefined;
-						if (
-							request.cmd !== "video" &&
-							(Boolean(stepLabel) ||
-								(!keepsSnapshot &&
-									request.cmd !== "screenshot" &&
-									request.cmd !== "trace"))
-						) {
-							videos.recordAction(
-								browser.expose(tabs.page(tab)),
-								stepLabel ? "step" : "cmd",
-								stepLabel ?? describePageAction(request),
-								startedAtMs,
-							);
-						}
-						return result;
-					}),
+					browser.run(tabs.page(tab), execution, (signal) =>
+						usePage(tab, request, { ...execution, signal }, keepsSnapshot, run),
+					),
 				),
 			withContext: (run) => {
 				checkBudget(execution);
@@ -551,6 +464,14 @@ export function createSessionCommands(
 			request.cmd,
 			...(selected?.definition ? selected.prefix : []),
 		].join(" ");
+		if (
+			request.step &&
+			(definition?.scope === "query" ||
+				definition?.scope === "inspect" ||
+				request.cmd === pluginInfoCommand ||
+				request.cmd === runtimeConfigCommand)
+		)
+			return unsupportedStep();
 		if (request.cmd === pluginInfoCommand && plugins)
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
@@ -562,20 +483,21 @@ export function createSessionCommands(
 				? definition.prepare(path, fields, request)
 				: undefined;
 		if (pagePlan && !pagePlan.ok) return { response: pagePlan };
-		const action =
+		const action = new ActionProgress();
+		const report =
 			request.json &&
 			pagePlan &&
 			!("dialog" in pagePlan) &&
 			observable(pagePlan.behavior) &&
 			(pagePlan.behavior?.effect !== "wait" || request.observe)
-				? new ActionProgress()
+				? action
 				: undefined;
 		let pinned: Request;
 		try {
 			pinned = { ...request, tab: tabs.pin(request.tab) };
 		} catch (error) {
-			if (!action) throw error;
-			return { response: action.receipt(errorResponse(error)) };
+			if (!report) throw error;
+			return { response: report.receipt(errorResponse(error)) };
 		}
 		if (definition?.scope === "query") {
 			const prepared = definition.prepare(path, fields, request);
@@ -608,19 +530,35 @@ export function createSessionCommands(
 				return onTab(
 					pinned,
 					(tab) => (execution) =>
-						runPage(tab, pinned, execution, readPage, prepared.read),
+						runPage(tab, pinned, execution, readPage, prepared.read, action),
 				);
+			if (request.step && !prepared.actionTarget) return unsupportedStep();
 			return {
 				inspection: prepared.inspection,
 				allowHeldInput: prepared.allowHeldInput,
-				run: async (execution) =>
-					prepared.run(
-						sessionInvocation(pinned, execution, !!definition.keepsSnapshot),
-					),
+				run: async (execution) => {
+					const target = prepared.actionTarget;
+					const tab =
+						target === "page" ? resolveTab({ tab: pinned.tab }) : undefined;
+					const invocation = sessionInvocation(
+						tab ? { ...pinned, tab: tab.identity.id } : pinned,
+						execution,
+						!!definition.keepsSnapshot,
+					);
+					if (!target) return prepared.run(invocation);
+					const confirm = beginAction(
+						execution,
+						action,
+						tab ? browser.expose(tabs.page(tab)) : "session",
+						pinned.step,
+					);
+					return confirm(await prepared.run(invocation));
+				},
 			};
 		}
 		if (pagePlan) {
 			if ("dialog" in pagePlan) {
+				if (request.step) return unsupportedStep();
 				const { dialog } = pagePlan;
 				if (dialog.action === "status" && dialog.actionId !== undefined)
 					return {
@@ -678,7 +616,7 @@ export function createSessionCommands(
 				: onTab(pinned, bind);
 			return {
 				...scheduled,
-				action,
+				action: report,
 				inspection: pagePlan.inspection,
 				allowHeldInput: pagePlan.allowHeldInput,
 			};
@@ -701,57 +639,66 @@ export function createSessionCommands(
 			return {
 				run: (execution) => {
 					checkBudget(execution);
-					return browser.run(context, execution, (signal) =>
-						plugin.run({
-							request: pinned,
-							...execution,
-							signal,
-							onStalled: options?.onStalled,
-						}),
+					const confirm = beginAction(
+						execution,
+						action,
+						"session",
+						pinned.step,
+					);
+					return browser.run(context, execution, async (signal) =>
+						confirm(
+							await plugin.run({
+								request: pinned,
+								...execution,
+								signal,
+								onStalled: options?.onStalled,
+							}),
+						),
 					);
 				},
 			};
 		return onTab(pinned, (tab) => (execution) => {
 			const page = tabs.page(tab);
-			const startedAtMs = Date.now();
-			return browser.run(page, execution, async (signal) => {
-				const result = await usePage(
+			return browser.run(page, execution, (signal) =>
+				usePage(
 					tab,
 					pinned,
 					{ ...execution, signal },
 					true,
-					() =>
-						browser.withPageDispatch(
+					({ page: target }) => {
+						const confirm = beginAction(execution, action, target, pinned.step);
+						return browser.withPageDispatch(
 							() => {
 								tab.identity.refs.snapshotId = undefined;
 							},
-							() => plugin.run({ request: pinned, ...execution, signal, page }),
-						),
-				);
-				const stepLabel = pinned.step?.trim() || undefined;
-				if (stepLabel && result.ok) {
-					videos.recordAction(
-						browser.expose(page),
-						"step",
-						stepLabel,
-						startedAtMs,
-					);
-				}
-				return result;
-			});
+							async () =>
+								confirm(
+									await plugin.run({
+										request: pinned,
+										...execution,
+										signal,
+										page,
+									}),
+								),
+						);
+					},
+				),
+			);
 		});
 	}
 
 	function plan(request: Request): CommandPlan {
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
+		if (request.step && prepared.inspection) return unsupportedStep();
 		const admit =
 			(run: RunCommand, tabId?: string): RunCommand =>
 			async (execution) => {
 				plugins?.requireHealthyConfiguration();
 				checkBudget(execution);
 				const scoped = async (current: CommandExecution) => {
-					if (prepared.inspection) return run(current);
+					if (prepared.inspection)
+						return run({ ...current, completed: undefined });
 					options?.markUsed?.();
 					try {
 						return await run(current);

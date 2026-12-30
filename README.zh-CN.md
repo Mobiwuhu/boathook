@@ -327,9 +327,25 @@ boathook --session qa viewport set 640 480 2
 
 用 `video start --size 640x480` 指定画面尺寸，`--fps 6` 按每秒 6 帧录制（可选 1–60，默认 25）。WebM 由内置录制器按指定帧率直接保存。已开启 `trace start --screenshots` 时，录像沿用追踪的画面尺寸。`video stop` 报告实际尺寸。
 
-用 `video start --cursor` 显示白色鼠标指针和蓝色点击波纹。录制中的标签页会添加临时浮层，录像和期间的截图都能看到指针。浮层不拦截点击，不进入可访问性快照，停录时自动移除。录制 WebM 无需安装系统 FFmpeg，开启光标也一样。
+加上 `--cursor` 可在录像和录制期间的截图中显示红色指针、移动轨迹和点击波纹。浮层不拦截点击，不进入可访问性快照，停录时自动移除。光标开关不影响步骤采集。
 
-当导出 `.mp4`，或在录制期间使用了 `video start --title "..."`、全局 `--step "<语义化步骤名>"` 或 `video mark "<步骤名>"` 时，停录回执 `video stop --json` 会返回操作稳定时间点 `data.actionTimestamps` 与结构化步骤列表 `data.actions`（含触发时间 `at`、稳定时间 `t`、类型与步骤名，显式 `--step` / `video mark` 优先），导出 `.mp4` 时同步写入标准 `title` 与容器标签 `boathook_actions`（`{"v":2,"title":...,"t":[...],"actions":[...]}`），便于下游抽帧或脚本化合成带步骤进度条的新视频，无需额外旁路文件。未显式标注的普通 `.webm` 录制保持原有行为与回执完全不变。
+要在录屏中标注一次操作，把全局选项 `--step` 放在命令前。假设页面上有保存按钮和保存成功提示，可以分别记录点击和验证结果。
+
+```sh
+boathook --session qa video start --title '保存草稿' --cursor
+boathook --session qa --step '点击保存' click '#save'
+boathook --session qa --step '看到成功提示' wait '#saved'
+boathook --session qa video mark '检查完成'
+boathook --json --session qa video stop --out demo.mp4
+```
+
+`--step` 只记录当前录像封存前已确认的操作。页面命令和脚本按主目标页匹配，支持标注的会话操作按会话匹配。未录制或录制的是其他页时，命令照常执行。脚本整体成功、插件配置提交成功后各记一次。`video mark` 直接在当前录像中打点，要求正在录制。标题和标注文案会随成片或回执分享，请勿写入敏感信息。
+
+导出 MP4 或带标注的 WebM 时，停录的 JSON 回执提供两组以秒为单位的时间。`data.actions` 逐条保留步骤和标记，`at` 是触发时间，`t` 是建议抽帧时间。`data.actionTimestamps` 合并相邻候选帧，不能与步骤按下标配对。抽帧时间不保证业务操作已生效。自动提示仅使用命令名或匿名导航事件。时间轴写入失败时，回执会标记 `timelineIncomplete: true`。
+
+录制期间，守护进程将时间轴保存在内存中。显式步骤和标记逐条保留，自动提示最多保留 4,096 条。关闭诊断日志不影响录制。
+
+MP4 内嵌可选的 `title` 和 `boathook_actions` 标签。后者包含版本 `v: 2`、推荐时间 `t` 和 `actions`，条目中的 `k`、`l` 分别对应回执的 `kind`、`label`。WebM 不嵌入时间轴，需要时请保留停录回执。未标注的普通 WebM 省略上述数组。
 
 发行包自带支持 libx264 的 FFmpeg，可直接导出 MP4，同一程序也用于录制 WebM。需要换用其他编码器时，在启动会话前用 `BOATHOOK_FFMPEG` 指定。源码运行时使用 PATH 中的 `ffmpeg`。找不到可执行文件时，录制会继续，可改存 WebM。停录后编码失败时，错误信息会给出 WebM 原片路径，目标文件保持不变。
 

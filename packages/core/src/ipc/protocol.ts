@@ -4,7 +4,14 @@ import { z } from "zod";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 import type { Response } from "./result.ts";
 
+export const videoLabel = z
+	.string()
+	.trim()
+	.refine((value) => value.length > 0 && !value.includes("\0"), {
+		error: () => t("commands.video.invalidLabel"),
+	});
 export const callSchema = z.object({
+	step: videoLabel.optional(),
 	command: z
 		.string()
 		.min(1)
@@ -106,7 +113,6 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		"cmd" in obj ||
 		"args" in obj ||
 		("observe" in obj && typeof obj.observe !== "boolean") ||
-		("step" in obj && (typeof obj.step !== "string" || !obj.step.trim())) ||
 		("inputHold" in obj && !inputHoldId.safeParse(obj.inputHold).success)
 	)
 		throw new Error(t("ipc.protocol.expectedCommandPathAndNamedInput"));
@@ -119,8 +125,6 @@ function parseCommandRequest(obj: Record<string, unknown>): WireRequest {
 		...(obj.observe === true && { observe: true }),
 		...(typeof obj.cwd === "string" && isAbsolute(obj.cwd) && { cwd: obj.cwd }),
 		...(typeof obj.tab === "string" && { tab: obj.tab }),
-		...(typeof obj.step === "string" &&
-			obj.step.trim() && { step: obj.step.trim().slice(0, 64) }),
 		...(typeof obj.inputHold === "string" && { inputHold: obj.inputHold }),
 		...(typeof obj.snapshotId === "string" && { snapshotId: obj.snapshotId }),
 		timeout: common.timeout,

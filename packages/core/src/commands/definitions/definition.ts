@@ -197,6 +197,9 @@ export function invalidArguments(error: string): CommandFailure {
 
 type Schema = z.ZodObject | undefined;
 export type ExecutionPlan = {
+	// Session admission alone says nothing about the primary target. Scratch
+	// pages and resource management have no target for action annotations.
+	actionTarget?: "page" | "session";
 	exclusive?: boolean;
 	inspection?: boolean;
 	// Session-wide work requires idle input unless it is safe to run during a hold.

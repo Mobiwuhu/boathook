@@ -13,6 +13,7 @@
 		"@boathook/i18n": "workspace:*",
 		"@axe-core/playwright": "catalog:",
 		"@boathook/plugin-sdk": "workspace:*",
+		"@logtape/logtape": "catalog:",
 		"@npmcli/arborist": "catalog:",
 		"@npmcli/config": "catalog:",
 		"diff": "catalog:",

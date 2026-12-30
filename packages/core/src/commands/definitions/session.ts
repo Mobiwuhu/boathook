@@ -151,6 +151,7 @@ function dialogPolicy(
 }
 function offlineMode(offline: boolean) {
 	return parsedContextCommand({
+		plan: () => ({ actionTarget: "session" }),
 		description: offline
 			? t("help.session.disconnectThisSession")
 			: t("help.session.restoreConnectivityInThisSession"),
@@ -182,6 +183,7 @@ export const sessionCommands = {
 					saveAuthState(sessionContext, input.args.path, request.json),
 			}),
 			load: parsedContextCommand({
+				plan: () => ({ actionTarget: "page" }),
 				description: t("help.session.loadCookiesAndLocalstorageFromFile"),
 				args: authPath,
 				run: (context) =>
@@ -404,6 +406,7 @@ export const sessionCommands = {
 					getCookies(sessionContext, input.options.domain, request.json),
 			}),
 			set: parsedContextCommand({
+				plan: () => ({ actionTarget: "page" }),
 				description: t("help.session.setHostOnlyCookieSelectedTab"),
 				syntax: "delimited",
 				args: z.object({ name: cookieName, value: cookieValue }),
@@ -433,6 +436,7 @@ export const sessionCommands = {
 					),
 			}),
 			clear: parsedContextCommand({
+				plan: () => ({ actionTarget: "page" }),
 				description: t(
 					"help.session.deleteUnpartitionedHostOnlyCookiesSelected",
 				),

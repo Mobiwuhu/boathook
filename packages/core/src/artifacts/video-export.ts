@@ -4,193 +4,9 @@ import { t } from "@boathook/i18n";
 import { BlobSource, Input, MP4, WEBM } from "mediabunny";
 import { releaseDirectory } from "../runtime/executables.ts";
 import { writeArtifactFile } from "./store.ts";
+import type { Timeline } from "./video-timeline.ts";
 
 type Size = { width: number; height: number };
-
-export type ActionEventKind = "click" | "key" | "nav" | "cmd" | "mark" | "step";
-
-export type ActionEvent = {
-	t: number;
-	at?: number;
-	kind: ActionEventKind;
-	label?: string;
-};
-
-export type ActionEntry = {
-	at: number;
-	t: number;
-	kind: ActionEventKind;
-	label: string;
-};
-
-function defaultActionLabel(kind: ActionEventKind): string {
-	switch (kind) {
-		case "click":
-			return "click";
-		case "key":
-			return "type";
-		case "nav":
-			return "navigate";
-		case "cmd":
-			return "action";
-		case "mark":
-			return "mark";
-		case "step":
-			return "step";
-	}
-}
-
-function isSelectorStyleClick(label: string): boolean {
-	return /^click\s+[#.[@]/.test(label);
-}
-
-function isSemanticKind(kind: ActionEventKind): boolean {
-	return kind === "step" || kind === "mark";
-}
-
-function chooseMergedLabel(
-	prev: ActionEntry,
-	next: ActionEntry,
-): { kind: ActionEventKind; label: string } {
-	// Explicit model/user semantic labels (`--step` or `video mark`) always win.
-	if (isSemanticKind(next.kind)) return { kind: next.kind, label: next.label };
-	if (isSemanticKind(prev.kind)) return { kind: prev.kind, label: prev.label };
-	// Prefer a human-readable browser click label ("click + New Rule") over a raw CSS/ref selector ("click #btn-new-rule").
-	if (
-		prev.kind === "click" &&
-		prev.label !== "click" &&
-		next.kind === "cmd" &&
-		isSelectorStyleClick(next.label)
-	) {
-		return { kind: prev.kind, label: prev.label };
-	}
-	if (
-		next.kind === "click" &&
-		next.label !== "click" &&
-		prev.kind === "cmd" &&
-		isSelectorStyleClick(prev.label)
-	) {
-		return { kind: next.kind, label: next.label };
-	}
-	// Prefer explicit command labels ("type #rule-name", "select #priority", "goto /demo") over generic input events.
-	if (prev.kind === "cmd" && next.kind !== "cmd" && prev.label !== "action") {
-		return { kind: prev.kind, label: prev.label };
-	}
-	if (next.kind === "cmd" && next.label !== "action") {
-		return { kind: next.kind, label: next.label };
-	}
-	if (next.label && next.label !== defaultActionLabel(next.kind)) {
-		return { kind: next.kind, label: next.label };
-	}
-	return { kind: prev.kind, label: prev.label };
-}
-
-/**
- * Convert raw recording-relative action events (ms) into settled post-action
- * entries (trigger `at` + settled `t` in seconds, plus sanitized action label).
- */
-export function computeActionEntries(
-	events: ActionEvent[],
-	durationSeconds: number,
-): ActionEntry[] {
-	if (events.length === 0 || !Number.isFinite(durationSeconds)) return [];
-	const maxSec = Math.max(0.1, durationSeconds - 0.1);
-	const maxMs = maxSec * 1000;
-	const sorted = events
-		.filter((ev) => Number.isFinite(ev.t) && ev.t >= 0)
-		.sort((a, b) => a.t - b.t);
-	if (sorted.length === 0) return [];
-
-	type Cluster = {
-		startMs: number;
-		endMs: number;
-		kind: ActionEventKind;
-		label?: string;
-	};
-	const clusters: Cluster[] = [];
-	for (const ev of sorted) {
-		const prev = clusters[clusters.length - 1];
-		const gapLimit = ev.kind === "key" ? 1200 : ev.kind === "click" ? 400 : 0;
-		const evStart =
-			ev.at !== undefined && Number.isFinite(ev.at) && ev.at >= 0
-				? Math.min(ev.at, ev.t)
-				: ev.t;
-		if (
-			prev &&
-			prev.kind === ev.kind &&
-			gapLimit > 0 &&
-			ev.t - prev.endMs <= gapLimit
-		) {
-			prev.endMs = ev.t;
-			if (!prev.label && ev.label) prev.label = ev.label;
-		} else {
-			clusters.push({
-				startMs: evStart,
-				endMs: ev.t,
-				kind: ev.kind,
-				label: ev.label,
-			});
-		}
-	}
-
-	const rawEntries: ActionEntry[] = [];
-	for (let i = 0; i < clusters.length; i++) {
-		const cluster = clusters[i];
-		if (!cluster) continue;
-		const next = clusters[i + 1];
-		const settleOffset =
-			cluster.kind === "mark"
-				? 100
-				: cluster.kind === "cmd" || cluster.kind === "step"
-					? 250
-					: cluster.kind === "nav"
-						? 400
-						: 500;
-		let targetMs = cluster.endMs + settleOffset;
-		if (next && next.startMs > cluster.endMs + 150) {
-			targetMs = Math.min(targetMs, next.startMs - 100);
-		}
-		targetMs = Math.max(100, Math.min(targetMs, maxMs));
-		const atMs = Math.max(0, Math.min(cluster.startMs, targetMs));
-		rawEntries.push({
-			at: Math.round(atMs / 10) / 100,
-			t: Math.round(targetMs / 10) / 100,
-			kind: cluster.kind,
-			label:
-				(cluster.label ?? "").replace(/\s+/g, " ").trim().slice(0, 64) ||
-				defaultActionLabel(cluster.kind),
-		});
-	}
-
-	rawEntries.sort((a, b) => a.t - b.t);
-	const deduped: ActionEntry[] = [];
-	for (const entry of rawEntries) {
-		const last = deduped[deduped.length - 1];
-		if (last !== undefined && entry.t - last.t < 0.8) {
-			const merged = chooseMergedLabel(last, entry);
-			deduped[deduped.length - 1] = {
-				at: Math.min(last.at, entry.at),
-				t: entry.t,
-				kind: merged.kind,
-				label: merged.label,
-			};
-		} else {
-			deduped.push(entry);
-		}
-	}
-	return deduped;
-}
-
-/**
- * Convert raw recording-relative action events (ms) into settled post-action
- * timestamps (seconds, 2 decimals) suitable for MP4 container metadata.
- */
-export function computeActionTimestamps(
-	events: ActionEvent[],
-	durationSeconds: number,
-): number[] {
-	return computeActionEntries(events, durationSeconds).map((entry) => entry.t);
-}
 
 export async function videoDurationSeconds(
 	file: Blob,
@@ -203,7 +19,7 @@ export async function videoDurationSeconds(
 		const duration = await input.computeDuration();
 		if (Number.isFinite(duration) && duration > 0) return duration;
 	} catch {
-		// Fall back to wall-clock elapsed time when container omits duration.
+		// The recording clock provides a duration when WebM omits it.
 	}
 }
 
@@ -246,21 +62,38 @@ export async function videoDimensions(
 	}
 }
 
+type Mp4Export = { ffmpeg: string; title?: string; timeline: Timeline };
+
+function ffmetadata({ title, timeline }: Mp4Export) {
+	const escapeValue = (s: string) => s.replace(/[\\=;#\r\n]/g, "\\$&");
+	const payload = JSON.stringify({
+		v: 2,
+		title,
+		t: timeline.actionTimestamps,
+		actions: timeline.actions.map(({ at, t, kind: k, label: l }) => ({
+			at,
+			t,
+			k,
+			l,
+		})),
+		timelineIncomplete: timeline.timelineIncomplete,
+	});
+	// FFmpeg treats a newline after even an escaped trailing backslash as a continuation.
+	const lines = [";FFMETADATA1", `boathook_actions=${escapeValue(payload)}`];
+	if (title) lines.push(`title=${escapeValue(title)}`);
+	return new Blob([lines.join("\n")]);
+}
+
 export async function exportVideo(options: {
 	source: string;
 	out: string;
-	ffmpeg?: string;
+	mp4?: Mp4Export;
 	signal?: AbortSignal;
-	title?: string;
-	actions?: ActionEntry[];
-	actionTimestamps?: number[];
 }) {
-	const { source, out, ffmpeg, signal, title, actions, actionTimestamps } =
-		options;
+	const { source, out, mp4, signal } = options;
 	const raw = Bun.file(source);
 	if (!raw.size)
 		throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
-	const mp4 = videoContentType(out) === "video/mp4";
 	return writeArtifactFile(
 		out,
 		async (pending) => {
@@ -269,39 +102,22 @@ export async function exportVideo(options: {
 					size: await videoDimensions(raw),
 					sizeBytes: await Bun.write(pending, raw),
 				};
-			if (!ffmpeg)
-				throw new Error(t("commands.video.ffmpegRequiredForPostProcess"));
-			const resolvedTimestamps = actions?.length
-				? actions.map((a) => a.t)
-				: (actionTimestamps ?? []);
-			const cleanTitle = title?.trim() || undefined;
-			const hasCustomTag =
-				resolvedTimestamps.length > 0 || cleanTitle !== undefined;
-			const payload = hasCustomTag
-				? {
-						v: 2,
-						...(cleanTitle ? { title: cleanTitle } : {}),
-						t: resolvedTimestamps,
-						...(actions?.length
-							? {
-									actions: actions.map((a) => ({
-										at: a.at,
-										t: a.t,
-										k: a.kind,
-										l: a.label,
-									})),
-								}
-							: {}),
-					}
-				: undefined;
 			const child = Bun.spawn(
 				[
-					ffmpeg,
+					mp4.ffmpeg,
 					"-nostdin",
 					"-v",
 					"error",
 					"-i",
 					resolve(source),
+					"-f",
+					"ffmetadata",
+					"-i",
+					"pipe:0",
+					"-map",
+					"0:v:0",
+					"-map_metadata",
+					"1",
 					"-an",
 					"-vf",
 					"pad=ceil(iw/2)*2:ceil(ih/2)*2",
@@ -314,17 +130,13 @@ export async function exportVideo(options: {
 					"-pix_fmt",
 					"yuv420p",
 					"-movflags",
-					hasCustomTag ? "+faststart+use_metadata_tags" : "+faststart",
-					...(cleanTitle ? ["-metadata", `title=${cleanTitle}`] : []),
-					...(payload
-						? ["-metadata", `boathook_actions=${JSON.stringify(payload)}`]
-						: []),
+					"+faststart+use_metadata_tags",
 					"-f",
 					"mp4",
 					resolve(pending),
 				],
 				{
-					stdin: "ignore",
+					stdin: ffmetadata(mp4),
 					stdout: "ignore",
 					stderr: "pipe",
 					signal,
