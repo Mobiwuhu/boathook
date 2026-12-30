@@ -275,6 +275,91 @@ test("text commands confirm exactly once before input recovery", async () => {
 	}
 });
 
+test("session-wide commands check explicit tabs and reject unsupported page guards", async () => {
+	const { run, commands, touch } = await fixture();
+	try {
+		const list = await run({ command: "tab list" });
+		if (!list.ok) throw Error(list.error);
+		const [{ tabId }] = list.data as [{ tabId: string }];
+		expect(await run({ command: "tab list", tab: tabId })).toEqual(list);
+		expect(await run({ command: "video status", tab: tabId })).toMatchObject({
+			ok: true,
+		});
+		for (const command of [
+			"tab list",
+			"video status",
+			"trace status",
+			"screenshot count",
+			"cookies get",
+			"clipboard read",
+		]) {
+			await expect(run({ command, tab: "t-missing" })).rejects.toMatchObject({
+				code: "TAB_GONE",
+				exitCode: 2,
+			});
+			for (const option of [
+				{ snapshotId: "s-stale" },
+				{ inputHold: crypto.randomUUID() },
+			]) {
+				const attempt = await run({ command, ...option }).catch(
+					(error) => error,
+				);
+				expect(attempt, command).toMatchObject({
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
+			}
+		}
+		expect(
+			await run({ command: "dialog status", inputHold: crypto.randomUUID() }),
+		).toMatchObject({ code: "INVALID_ARGUMENTS" });
+		expect(
+			await run({
+				command: "dialog status",
+				input: { actionId: "a-old" },
+				snapshotId: "s-stale",
+			}),
+		).toMatchObject({ code: "INVALID_ARGUMENTS" });
+		expect(touch).not.toHaveBeenCalled();
+		for (const command of [
+			"offline on",
+			"offline off",
+			"tab new",
+			"trace start",
+			"trace stop",
+			"video stop",
+			"video clean",
+		]) {
+			for (const tab of [tabId, "t-missing"]) {
+				expect(await run({ command, tab }), command).toMatchObject({
+					ok: false,
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+					error: expect.stringContaining("--tab"),
+				});
+			}
+			for (const option of [
+				{ snapshotId: "s-stale" },
+				{ inputHold: crypto.randomUUID() },
+			])
+				expect(await run({ command, ...option })).toMatchObject({
+					code: "INVALID_ARGUMENTS",
+					exitCode: 2,
+				});
+		}
+		expect(touch).not.toHaveBeenCalled();
+		await expect(
+			run({
+				command: "clipboard read",
+				input: { system: true, origin: "https://example.test" },
+				snapshotId: "s-stale",
+			}),
+		).rejects.toMatchObject({ code: "STALE_REF" });
+	} finally {
+		await commands.close();
+	}
+});
+
 test("invalid input cannot focus the page, mark usage or consume a snapshot ID", async () => {
 	const { run, touch, events, commands, changed } = await fixture();
 	try {
@@ -344,6 +429,15 @@ test.each([
 				expect(err).toHaveBeenCalledWith(
 					expect.stringMatching(/TAB_KEEP_ROLLBACK_FAILED: .*Do not repeat/),
 				);
+				expect(
+					await writeCommandResponse("keydown", response, { json: true }),
+				).toBe(false);
+				expect(JSON.parse(String(out.mock.calls[1]?.[0]))).toMatchObject({
+					kind: "action",
+					ok: false,
+					data: { action: { status: "completed" } },
+					error: { code: "TAB_KEEP_ROLLBACK_FAILED" },
+				});
 			} finally {
 				out.mockRestore();
 				err.mockRestore();

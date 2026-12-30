@@ -206,3 +206,54 @@ test("every public executable is unique and never a parent of another command", 
 	for (const name of ["tab list", "trace status"])
 		expect(paths.get(name)?.scope).toBe("inspect");
 });
+
+test("page selection is independent of session admission", () => {
+	const leaves = new Map(
+		flattenCommands(commandDescriptions, true).map((leaf) => [leaf.name, leaf]),
+	);
+	for (const name of [
+		"clipboard copy",
+		"clipboard paste",
+		"storage local set",
+		"storage local clear",
+		"run-code",
+	])
+		expect(leaves.get(name), name).toMatchObject({
+			scope: "session",
+			target: "page",
+		});
+	expect(leaves.get("storage session set")).toMatchObject({
+		scope: "page",
+		target: "page",
+	});
+	expect(leaves.get("reload")).toMatchObject({
+		scope: "page",
+		target: "page",
+		sessionWhen: "hard",
+	});
+	expect(leaves.get("seo")).toMatchObject({
+		scope: "page",
+		sessionWhen: "url",
+		target: { field: "url", present: "session", absent: "page" },
+	});
+	expect(leaves.get("responsive")).toMatchObject({
+		scope: "session",
+		target: { field: "url", present: "session", absent: "page" },
+	});
+	expect(leaves.get("clipboard read")).toMatchObject({
+		scope: "session",
+		target: { field: "system", present: "page", absent: "inventory" },
+	});
+	expect(leaves.get("tab switch")).toMatchObject({
+		scope: "session",
+		target: "required",
+	});
+	expect(leaves.get("offline on")).toMatchObject({
+		scope: "session",
+		target: "session",
+	});
+	expect(leaves.get("video status")).toMatchObject({
+		scope: "inspect",
+		target: "inventory",
+	});
+});

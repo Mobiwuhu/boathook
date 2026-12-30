@@ -126,7 +126,12 @@ async function runPluginCommand(
 		// Only abandon plugin code. Once the host begins a configuration
 		// transaction, it must finish committing or rolling back before reuse.
 		const result = await waitForResult(invocation.signal, run(execution));
-		return commit ? await commit(result, execution) : pluginResponse(result);
+		const response = commit
+			? await commit(result, execution)
+			: pluginResponse(result);
+		if (!response.ok || response.format !== "json") return response;
+		const { data, space, attachments } = response;
+		return { ...jsonResponse(data, space), attachments };
 	} catch (error) {
 		if (isCommandError(error)) return pluginError(error);
 		return {

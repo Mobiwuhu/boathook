@@ -80,6 +80,7 @@ function storageCommands(type: StorageType) {
 					),
 			}),
 			set: parsedPageCommand({
+				access: type === "local" ? "exclusive" : undefined,
 				behavior: readPage,
 				description: t("help.session.storeValueAfterConfirmingSelectedTab"),
 				syntax: "delimited",
@@ -88,7 +89,6 @@ function storageCommands(type: StorageType) {
 				plan: ({ args, options }) => {
 					const origin = new URL(options.origin).origin;
 					return {
-						exclusive: type === "local",
 						run: ({ page, request }) =>
 							handleStorage(
 								page,
@@ -100,6 +100,7 @@ function storageCommands(type: StorageType) {
 				},
 			}),
 			clear: parsedPageCommand({
+				access: type === "local" ? "exclusive" : undefined,
 				behavior: readPage,
 				description: t("help.session.clearKeyOrThisStorageArea"),
 				syntax: "delimited",
@@ -111,7 +112,6 @@ function storageCommands(type: StorageType) {
 				plan: ({ args, options }) => {
 					const origin = new URL(options.origin).origin;
 					return {
-						exclusive: type === "local",
 						run: ({ page, request }) =>
 							handleStorage(
 								page,
@@ -151,7 +151,7 @@ function dialogPolicy(
 }
 function offlineMode(offline: boolean) {
 	return parsedContextCommand({
-		plan: () => ({ actionTarget: "session" }),
+		annotate: true,
 		description: offline
 			? t("help.session.disconnectThisSession")
 			: t("help.session.restoreConnectivityInThisSession"),
@@ -183,7 +183,8 @@ export const sessionCommands = {
 					saveAuthState(sessionContext, input.args.path, request.json),
 			}),
 			load: parsedContextCommand({
-				plan: () => ({ actionTarget: "page" }),
+				annotate: true,
+				target: "page",
 				description: t("help.session.loadCookiesAndLocalstorageFromFile"),
 				args: authPath,
 				run: (context) =>
@@ -399,6 +400,7 @@ export const sessionCommands = {
 		},
 		{
 			get: parsedContextCommand({
+				target: "inventory",
 				description: t("help.session.readCookieMetadataAcrossSession"),
 				options: z.object({ domain: z.string().min(1).optional() }),
 				keepsSnapshot: true,
@@ -406,7 +408,8 @@ export const sessionCommands = {
 					getCookies(sessionContext, input.options.domain, request.json),
 			}),
 			set: parsedContextCommand({
-				plan: () => ({ actionTarget: "page" }),
+				annotate: true,
+				target: "page",
 				description: t("help.session.setHostOnlyCookieSelectedTab"),
 				syntax: "delimited",
 				args: z.object({ name: cookieName, value: cookieValue }),
@@ -436,7 +439,8 @@ export const sessionCommands = {
 					),
 			}),
 			clear: parsedContextCommand({
-				plan: () => ({ actionTarget: "page" }),
+				annotate: true,
+				target: "page",
 				description: t(
 					"help.session.deleteUnpartitionedHostOnlyCookiesSelected",
 				),

@@ -5,7 +5,11 @@ import { z } from "zod";
 import { UnsettledInput } from "../browser/input-holds.ts";
 import { attachedTarget } from "../browser/refs.ts";
 import type { DocumentRoot } from "../browser/tabs.ts";
-import type { Response } from "../ipc/result.ts";
+import {
+	type CommandReport,
+	jsonResponse,
+	type Response,
+} from "../ipc/result.ts";
 import { handleClick } from "./click.ts";
 import {
 	type PageBehavior,
@@ -85,12 +89,15 @@ export async function resolveElementTarget(
 	return index === undefined ? locator : locator.nth(Number(index));
 }
 
+export type FieldReply = (data: object, text: () => string) => CommandReport;
+
 export type ElementInvocation = {
 	page: DocumentRoot;
 	tabPage: Page;
 	locator: Locator;
 	target: string;
-	json: boolean;
+	request: PageInvocation["request"];
+	fieldReply: FieldReply;
 };
 
 export async function runElementAction(
@@ -98,6 +105,8 @@ export async function runElementAction(
 	target: string,
 	locate: (root: DocumentRoot) => Locator | Promise<Locator>,
 	run: (element: ElementInvocation) => Promise<Response>,
+	fieldReply: FieldReply = (data, text) =>
+		context.request.json ? jsonResponse(data) : { ok: true, data: text() },
 ): Promise<Response> {
 	try {
 		const page = context.target();
@@ -107,7 +116,8 @@ export async function runElementAction(
 			tabPage: context.page,
 			locator: await locate(page),
 			target,
-			json: !!context.request.json,
+			request: context.request,
+			fieldReply,
 		});
 	} catch (error) {
 		if (error instanceof UnsettledInput) throw error;
@@ -118,8 +128,8 @@ export async function runElementAction(
 function setChecked(checked: boolean) {
 	return {
 		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
-		run: ({ locator, json }: ElementInvocation) =>
-			handleCheck(locator, checked, json),
+		run: ({ locator, fieldReply }: ElementInvocation) =>
+			handleCheck(locator, checked, fieldReply),
 	};
 }
 
@@ -136,12 +146,12 @@ export const elementActions = {
 		behavior: clickBehavior(),
 		plan: clickBehavior,
 		run: (
-			{ page, locator, target, json }: ElementInvocation,
+			{ page, locator, target, request }: ElementInvocation,
 			input: ClickInput & { near?: string } = {},
 			double = false,
 		) =>
 			handleClick(page, locator, target, {
-				json,
+				request,
 				near: input.near,
 				input,
 				double,
@@ -152,19 +162,19 @@ export const elementActions = {
 		value: z
 			.string()
 			.describe(t("commands.locatorActions.anEmptyStringClearsField")),
-		run: ({ locator, json }: ElementInvocation, value: string) =>
-			handleFill(locator, value, json),
+		run: ({ locator, fieldReply }: ElementInvocation, value: string) =>
+			handleFill(locator, value, fieldReply),
 	},
 	check: setChecked(true),
 	uncheck: setChecked(false),
 	hover: {
 		behavior: { effect: "change", inputUse: "pointer" } satisfies PageBehavior,
-		run: ({ locator, target, json }: ElementInvocation, duration = 0) =>
-			handleHover(locator, target, duration, json),
+		run: ({ locator, target, request }: ElementInvocation, duration = 0) =>
+			handleHover(locator, target, duration, request),
 	},
 	text: {
 		behavior: readPage,
-		run: ({ locator, json }: ElementInvocation) =>
-			readProperty(locator, "text", json),
+		run: ({ locator, request }: ElementInvocation) =>
+			readProperty(locator, "text", !!request.json),
 	},
 };

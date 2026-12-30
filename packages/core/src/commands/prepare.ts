@@ -2,6 +2,10 @@ import type { z } from "zod";
 export type Schema = z.core.JSONSchema.JSONSchema;
 type Field = Schema | boolean | undefined;
 
+export function longFlag(name: string): string {
+	return `--${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+}
+
 export function schemaFields(root?: Schema) {
 	function resolveField(
 		field: Field,

@@ -82,14 +82,22 @@ async function prepareField(
 	};
 }
 
-type CompletedField = { key: string; result: unknown };
+type CompletedField = {
+	key: string;
+	result: object;
+	text: () => string | boolean;
+};
 type FieldFailure = { key: string; message: string };
 
 function report(
-	filled: CompletedField[],
+	completed: CompletedField[],
 	errors: FieldFailure[],
 	json: boolean,
 ): Response {
+	const filled = completed.map(({ key, result, text }) => ({
+		key,
+		result: json ? result : text(),
+	}));
 	if (json && !errors.length) return jsonResponse({ filled });
 	const lines: string[] = [];
 	if (filled.length && !json) {
@@ -119,7 +127,6 @@ export async function handleForm(
 	fields: Field[],
 ): Promise<Response> {
 	const root = context.target();
-	const json = !!context.request.json;
 	const prepared: PreparedField[] = [];
 	const errors: FieldFailure[] = [];
 	for (const field of fields) {
@@ -133,8 +140,10 @@ export async function handleForm(
 			});
 		}
 	}
-	if (errors.length) return report([], errors, json);
+	if (errors.length) return report([], errors, !!context.request.json);
 	const filled: CompletedField[] = [];
+	// An answer can transfer the whole form after earlier fields were filled.
+	// Keep the sanitized field outcomes until the last recipient is known.
 	for (const field of prepared) {
 		context.signal?.throwIfAborted();
 		const result = await runElementAction(
@@ -142,13 +151,18 @@ export async function handleForm(
 			field.key,
 			() => field.locator,
 			field.run,
+			(data, text) => {
+				const { key, checked } = field;
+				filled.push({ key, result: data, text: () => checked ?? text() });
+				return jsonResponse(data);
+			},
 		);
 		if (!result.ok)
-			return report(filled, [{ key: field.key, message: result.error }], json);
-		filled.push({
-			key: field.key,
-			result: json ? result.data : (field.checked ?? result.data),
-		});
+			return report(
+				filled,
+				[{ key: field.key, message: result.error }],
+				!!context.request.json,
+			);
 	}
-	return report(filled, [], json);
+	return report(filled, [], !!context.request.json);
 }

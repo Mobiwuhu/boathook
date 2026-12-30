@@ -44,7 +44,6 @@ import {
 	commandGroup,
 	inputAction,
 	invalidArguments,
-	parsedContextCommand,
 	parsedPageCommand,
 	readPage,
 } from "./definition.ts";
@@ -90,13 +89,7 @@ export const pageCommands = {
 			return {
 				run: async ({ page, environment, request }) => {
 					if (display) await environment.setDisplay(display);
-					return handleGoto(
-						page,
-						args.url,
-						display,
-						request.json,
-						request.timeout,
-					);
+					return handleGoto(page, args.url, display, request, request.timeout);
 				},
 			};
 		},
@@ -167,10 +160,7 @@ export const pageCommands = {
 			const operation = parseScroll(args.target, args.distanceOrY, selector);
 			return {
 				run: ({ target, request }) =>
-					handleScroll(target(), operation, {
-						selector,
-						json: request.json,
-					}),
+					handleScroll(target(), operation, request, selector),
 			};
 		},
 	}),
@@ -186,9 +176,7 @@ export const pageCommands = {
 				.describe(t("help.page.cssSelectorOrRef")),
 		}),
 		run: ({ target, request, input }) =>
-			handleScrollIntoView(target(), input.args.target, {
-				json: request.json,
-			}),
+			handleScrollIntoView(target(), input.args.target, request),
 	}),
 	press: parsedPageCommand({
 		behavior: changePage,
@@ -200,8 +188,7 @@ export const pageCommands = {
 				effect: "change",
 				inputUse: { releasedModifiers: releasedModifiers(keys) },
 			},
-			run: ({ page, request }) =>
-				handlePress(page.keyboard, keys, request.json),
+			run: ({ page, request }) => handlePress(page.keyboard, keys, request),
 		}),
 	}),
 	viewport: commandGroup(
@@ -218,7 +205,7 @@ export const pageCommands = {
 					getViewport(environment, request.json),
 			}),
 			set: parsedPageCommand({
-				behavior: { effect: "invalidate" },
+				behavior: changePage,
 				description: t("help.page.setViewportSize"),
 				args: z.object({
 					size: z.string().optional(),
@@ -251,7 +238,7 @@ export const pageCommands = {
 		},
 	),
 	eval: parsedPageCommand({
-		behavior: { effect: "invalidate" },
+		behavior: { effect: "evaluate" },
 		description: t("help.page.runJavascriptInSelectedDocument"),
 		usage: t("help.page.sessionNameEvalExpressionSessionName"),
 		args: z.object({
@@ -271,7 +258,9 @@ export const pageCommands = {
 			return { run: ({ target }) => handleEval(target(), expression) };
 		},
 	}),
-	"run-code": parsedContextCommand({
+	"run-code": parsedPageCommand({
+		behavior: { effect: "evaluate" },
+		access: "context",
 		description: t("help.page.runCode"),
 		usage: t("help.page.runCodeUsage"),
 		args: scriptArguments,
@@ -281,11 +270,8 @@ export const pageCommands = {
 		plan: ({ args, options }) => {
 			const prepare = prepareScript(args, options);
 			return {
-				actionTarget: "page",
-				run: ({ request, config, withPage }) =>
-					withPage(({ script }) =>
-						script(prepare(request.cwd ?? config?.projectDir ?? process.cwd())),
-					),
+				run: ({ request, config, script }) =>
+					script(prepare(request.cwd ?? config?.projectDir ?? process.cwd())),
 			};
 		},
 	}),
@@ -345,7 +331,7 @@ export const pageCommands = {
 						args.target,
 						options,
 						{ executionDeadline, signal },
-						!!request.json,
+						request,
 						condition,
 					),
 			};
@@ -360,13 +346,13 @@ export const pageCommands = {
 		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateBackInHistory"),
-		run: ({ page, request }) => navigateHistory(page, "back", request.json),
+		run: ({ page, request }) => navigateHistory(page, "back", request),
 	}),
 	forward: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
 		behavior: changePage,
 		description: t("help.page.navigateForwardInHistory"),
-		run: ({ page, request }) => navigateHistory(page, "forward", request.json),
+		run: ({ page, request }) => navigateHistory(page, "forward", request),
 	}),
 	reload: parsedPageCommand({
 		defaultTimeoutMs: 10_000,
@@ -374,10 +360,10 @@ export const pageCommands = {
 		description: t("help.page.reloadCurrentPage"),
 		usage: t("help.page.sessionNameReloadHardFlagsHard"),
 		options: z.object({ hard: z.boolean().optional() }),
-		plan: ({ options }) => ({ exclusive: options.hard }),
+		access: { field: "hard", present: "exclusive" },
 
 		run: ({ page, input, request }) =>
-			handleReload(page, input.options.hard, request.json),
+			handleReload(page, input.options.hard, request),
 	}),
 	attr: parsedPageCommand({
 		behavior: readPage,
@@ -405,7 +391,7 @@ export const pageCommands = {
 		}),
 
 		run: ({ target, input, request }) =>
-			handleUpload(target(), input.args, request.json),
+			handleUpload(target(), input.args, request),
 	}),
 	html: parsedPageCommand({
 		behavior: readPage,

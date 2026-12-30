@@ -470,6 +470,9 @@ async function checkOfflineQueries(): Promise<void> {
 
 	assert(discovered.globals.includes("--observe"));
 	for (const path of [
+		["run-code"],
+		["eval"],
+		["viewport", "set"],
 		["click"],
 		["find", "role"],
 		["press"],
@@ -547,6 +550,7 @@ async function checkOfflineQueries(): Promise<void> {
 	}
 	assert.deepEqual(JSON.parse(await run("--json", "session", "list")), {
 		ok: true,
+		kind: "result",
 		command: "session list",
 		data: [],
 	});
@@ -2672,7 +2676,17 @@ async function checkCommandRecovery(fixtureUrl: string) {
 	const completed = await waiting;
 	assert.equal(completed.code, 0, completed.out);
 	assert.equal(JSON.parse(completed.out).data.text, "resumed");
-	await run(...scope, ...healthy, "seo", fixtureUrl);
+	const conflicting = await command([
+		"--json",
+		...scope,
+		...healthy,
+		"seo",
+		fixtureUrl,
+	]);
+	assert.equal(conflicting.code, 2, conflicting.out);
+	assert.equal(JSON.parse(conflicting.out).error.code, "INVALID_ARGUMENTS");
+	await run(...scope, ...healthy, "seo");
+	await run(...scope, "seo", fixtureUrl);
 	await assertAvailable();
 	const rendererEntered = Promise.withResolvers<void>();
 	const resumeRenderer = Promise.withResolvers<void>();
@@ -4582,6 +4596,7 @@ async function checkPlugin(url: string) {
 		JSON.parse(await run(...scoped, "--json", ...exportReport, "xml")),
 		{
 			ok: true,
+			kind: "result",
 			command: "plugin report export",
 			session: "with-plugin",
 			data: { format: "xml" },
@@ -5387,6 +5402,10 @@ async function checkInstalledPlugin(url: string) {
 							},
 						}),
 						command.page({
+							name: "invalid-error", summary: "Fail with an invalid exit code",
+							run() { throw new CommandError("", "", 0); },
+						}),
+						command.page({
 							name: "fail-with-evidence", summary: "Capture evidence before failing",
 							async run({ page }) {
 								const evidence = ${JSON.stringify(evidence)};
@@ -5617,9 +5636,29 @@ async function checkInstalledPlugin(url: string) {
 	const failedCommand = await command(["--json", ...scoped, ...failureArgs]);
 	assert.equal(failedCommand.code, 2, failedCommand.out + failedCommand.err);
 	const failedReceipt = JSON.parse(failedCommand.out);
+	assert.equal(failedReceipt.kind, "result");
 	assert.equal(failedReceipt.error.code, "FIXTURE_ASSERTION_FAILED");
 	assert.deepEqual(failedReceipt.attachments, [evidence]);
 	assert((await lstat(evidence.path)).size > 0);
+	const invalidError = ["plugin", installed.id, "invalid-error"];
+	const single = await command(["--json", ...scoped, ...invalidError]);
+	assert.equal(single.code, 1);
+	const failure = JSON.parse(single.out);
+	assert.equal(failure.ok, false);
+	assert.equal(failure.error.code, "PLUGIN_COMMAND_FAILED");
+	assert(failure.error.message);
+	const batch = await command(
+		["--json", ...scoped, "batch"],
+		[["eval", "false"], invalidError, ["title"]]
+			.map((row) => JSON.stringify(row))
+			.join("\n"),
+	);
+	assert.equal(batch.code, single.code);
+	const lines = batch.out.split("\n").map((line) => JSON.parse(line));
+	assert.equal(lines.length, 2);
+	assert.equal(lines[0].ok, true);
+	assert.equal(lines[0].data, false);
+	assert.deepEqual(lines[1], failure);
 
 	console.log("PASS: configured plugin keeps evidence on failure in CLI JSON");
 	await run(

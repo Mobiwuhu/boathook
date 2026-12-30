@@ -534,14 +534,19 @@ Use `scrollintoview` with a CSS selector or a reference from `snapshot` to bring
 
 ```bash
 boathook --json --session qa --observe click '#save'
+boathook --json --session qa --tab checkout --observe run-code 'async page => { await page.keyboard.press("Shift+Enter") }'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling, gestures or a condition wait (except downloads). Read commands keep their normal output.
+`press Shift+Enter` sends the chord to the element with keyboard focus. Check the active editor first. Selecting a tab does not focus an input. Inside `run-code`, use `await page.locator("#editor").press("Shift+Enter")` to address a specific editor. `find` defaults to a click when the action is omitted. Use `text` for a read.
 
-For built-in page actions, check `data.action.status` even on JSON errors. `not-started` means the action did not enter input setup or its handler. `unknown` means the action may already have taken effect. Check the target before trying again. The original error and exit status still apply. If observation was requested, `skipped` means no follow-up read ran. The network summary can still contain requests. An error before planning or a disconnected client can leave no action report.
+Place `--observe` before navigation, clicks, field edits, uploads, keyboard input, scrolling, gestures, `viewport set`, `eval`, `run-code` or a condition wait. Reads and `wait --download` keep their normal output.
 
-After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. Read `data.observation.snapshot` the same way as `data` from `snapshot --delta`. Text output shows changed lines with `-` and `+`. In JSON, check `kind` before reading the tree.
+For `run-code`, boathook collects requests and page errors on the tab selected when the script starts. It reads one snapshot there after the script returns, even if the script opened or focused another tab. Closing the selected tab preserves the script result and sets the observation status to `failed`. That tab’s snapshot cannot confirm a write on a different tab. Without `--observe`, scripts return their usual output.
+
+When the top-level `kind` is `action`, check `data.action.status` even if `ok` is `false`. `not-started` means the action did not enter input setup or its handler. `unknown` means the action may already have taken effect. Check the target before trying again. The original error and exit status still apply. If observation was requested, `skipped` means no follow-up read ran. The network summary can still contain requests. An error before planning or a disconnected client can leave no action report.
+
+After completion, `data.result` holds the original result. `data.observation.tabId` identifies the page read, including a new tab followed by the click. Read `data.observation.snapshot` the same way as `data` from `snapshot --delta`. Text output shows changed lines with `-` and `+`. In JSON, check `data.observation.snapshot.kind` before reading the tree.
 
 - `full` supplies `nodes`. Replace the previous view. Expect this on the first capture, after navigation or a view change, and when the tree or patch is too large.
 - `delta` supplies `patch`. Apply the operations in order to the previous `nodes` array. Each operation has `op` (`add`, `remove` or `replace`), a `path` array of zero-based indices and property names, and a `value` unless removing.
@@ -553,7 +558,7 @@ Observation uses up to 5 seconds of the remaining execution time. The network su
 
 `data.observation.network.requestIds` lists the first 20 HTTP requests that started on the observed tab during this window. `requests` counts them all and `truncated` flags omitted IDs. An observation timeout can still include the partial summary. Use `network request-body ID` and `network response-body ID` on that tab before history expires. Background traffic can overlap an action and delayed requests can start after the window. Check the target and the saved value even when `settled` is true.
 
-If the action completed and observation reports `busy`, `failed` or `timeout`, run `snapshot` on the observation tab. Repeating the action could submit the form twice. If a dialog intervenes, answer it to receive the result.
+If the action completed and observation reports `busy`, `failed` or `timeout`, check `data.observation.tabId` against `tab list`. Run `boathook --session qa --tab "$TAB_ID" snapshot` only if that tab is still open. A confirmed closure sets `data.observation.error.code` to `TAB_GONE`. If the tab is gone or its identity is uncertain, check the saved record by its business ID. Repeating the action could submit the form twice.
 
 ### Resume a session
 
@@ -570,12 +575,15 @@ boathook --session qa tab list
 
 - Session and template names take 1–64 ASCII characters. Start with a letter or digit, then use letters, digits, dots, hyphens, or underscores. Tab names follow the same rules, are case-sensitive, and must be unique in the session. Positions are for display only. The `t-` prefix is reserved for IDs.
 - `tab list` shows positions starting at 1, IDs, names, last loaded titles, URLs, and the current tab. The list reads local metadata. Unknown titles appear as `null` in JSON. Use `title` for a live read. An explicit `--tab NAME` resolves to an ID on receipt. Renaming preserves that ID. If the tab closes while a command waits, the command returns `TAB_GONE`. Without `--tab`, selection happens when execution begins.
+- In `--json --llms-full`, `scope` describes scheduling. A `sessionWhen` field names an option or argument that switches a page command to exclusive session access, such as `hard` in `reload --hard`. `target` controls page selection. `required` needs `--tab`, `page` defaults to the current tab, `inventory` checks a supplied tab without filtering, and `session` rejects `--tab`. For a conditional target, use `present` when the field is enabled and `absent` otherwise. If `enabledByDefault` is true, omitting the field selects `present`. For example, omit `--tab` when supplying a URL to `seo` or `responsive`.
+- Session queries such as `tab list` and `video status` validate an explicit `--tab` and still report the whole session. Commands that change the session without using a page, including `offline on`, reject `--tab` before applying the change. Neither accepts `--snapshot-id` or `--input-hold`.
+- Selecting a tab for a cookie or localStorage write chooses the source. Other tabs on the same origin can see the change. A script takes exclusive access to the session and observes its starting tab, even when it writes to another one.
 - Popups join as unnamed tabs. `tab list` shows the opener for a live popup. A `click` on the current tab, directly or via `find`, follows one new tab when Chrome reports a single user gesture, the new page is ready, and the selection has stayed unchanged. The `check` action keeps the original selection with either locator. An explicit `--tab` keeps your selection. Multiple, late, and unconfirmed opens never change it. Take a new snapshot before using refs on the new tab.
 - The JSON click receipt for a popup reports the source in `action.tabId`, registered tabs in `openedTabIds` and the final CLI selection in `activeTabId`. Check `tab list` for later arrivals. Use `tab switch` to align the CLI selection with Chrome’s foreground tab.
 - `tab close` closes the current tab unless you target a name or ID with `--tab`. Closing the current tab selects its successor, or its predecessor at the end of the list. An empty session stays empty until you open a tab or start with a URL.
 - Native dialogs default to manual reply. Use `boathook --session qa --tab "$TAB_ID" dialog auto-accept`, `dialog auto-dismiss` or `dialog auto-off` to change how that tab handles future dialogs. Alerts resume with either automatic answer. Accepting gives confirms `true`, submits a prompt’s default value and allows navigation past beforeunload. Dismissing gives confirms `false`, returns `null` from prompts and cancels beforeunload navigation. The policy belongs to the live tab and resets when the tab is rebuilt. Use `dialog status` to check it.
-- A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `waitingForDialog` with `actionId`, `tabId` and `dialogId` in JSON. The action keeps its place on the tab. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
-- The reply contains the next dialog or the original result. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. Only the terminal status is retained. If the built-in action times out, boathook dismisses its pending dialog. Check the page before retrying an action with an unknown outcome.
+- A built-in page action blocked by an alert, confirm, prompt or beforeunload dialog returns `kind: "waitingForDialog"` with `actionId`, `tabId` and `dialogId` in `data`. The action keeps its place on the tab. Answer in the same terminal with `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"` or use `dialog dismiss`. For a prompt, pass the text after `accept`. Without an ID, the answer applies only to the dialog pending on that tab when the command arrives.
+- The reply contains the next dialog or the original result. The command that answers the last dialog chooses the output format. Pass `--json` on that reply to receive a structured result even if the action started in text mode. Check `dialog status --action-id "$ACTION_ID"` during the wait and for 60 seconds after completion. This query always returns `kind: "result"`, even when `data.waitingForDialog` is `true`. Only the terminal status is retained. If the built-in action times out, boathook dismisses its pending dialog. Check the page before retrying an action with an unknown outcome.
 - A dialog left open by `run-code` stays on its tab when the worker exits, including on timeout or disconnect. A new page action encountering it returns `DIALOG_OPEN` with the tab and dialog IDs. Inspect it with `boathook --session qa --tab "$TAB_ID" dialog status`, then accept or dismiss it on that tab. Answering can resume code already running in the document. The terminated worker stays stopped.
 
 </details>
@@ -837,11 +845,15 @@ boathook --json --session qa --timeout 5000 batch <<'END'
 END
 ```
 
-Choose `--session NAME`, `BOATHOOK_SESSION` or `--draft NAME` and the output format once. Put `--tab`, `--snapshot-id`, `--input-hold` and `--observe` before the command on the relevant line. The outer `--timeout` applies separately to each command unless the line overrides it. Without either value the standard command deadlines apply.
+Choose `--session NAME`, `BOATHOOK_SESSION` or `--draft NAME` and the output format once. Put `--tab`, `--snapshot-id`, `--input-hold`, `--step` and `--observe` before the command on the relevant line. The outer `--timeout` applies separately to each command unless the line overrides it. Without either value the standard command deadlines apply.
 
 Use UTF-8, up to 1 MiB per line. A final line can end at EOF. Empty input, blank lines and invalid arrays fail. Send browser commands and enabled plugin actions only. Local management, help, nested batches, `eval --stdin` and `run-code --input -` are unavailable. Pass inline values or use `--input FILE` for script data.
 
-Read stdout as you send input. The CLI finishes writing each result before submitting the next command. The first failure stops the batch with a nonzero exit code. Each command enters the normal queue separately. Other clients can act between commands. Earlier changes remain in effect. After a disconnect or timeout, check the page or server before repeating a write.
+Read stdout as you send input. The CLI finishes writing each receipt before submitting the next line on `ok: true`. An `ok: false` receipt stops the batch with the same exit code as the standalone command. Each line queues and selects its tab independently. Other clients can act between lines. Earlier changes remain in effect. After a disconnect or timeout, verify the page or server state before considering another write. Never replay the whole batch blindly.
+
+A second client can run `tab switch` between a `focus` line and a `press` line, or change focus on the same tab. Pinning a tab ID protects the page selection only. If both operations need to run together, target the editor in one script.
+
+For example, if a script closes A, a queued `press` on the next line can run on the new current tab B even when observation failed. To target only A, pass its original ID with `--tab` on every line. If the next write depends on a snapshot, focus or a dialog answer, read the receipt and verify the target before sending that line.
 
 ## Read JSON results
 
@@ -852,10 +864,22 @@ boathook --json --session qa click '#save'
 ```
 
 ```json
-{"ok":true,"command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
+{"ok":true,"kind":"result","command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
 ```
 
-This confirms that the click ran. Check the relevant request or the saved state separately. With `--observe`, read the action status in `data.action.status`, its result in `data.result` and the page inspection in `data.observation`. Screenshots, videos, traces and plugin files appear in `attachments` with `name`, `path` and `contentType`, including on failure when available.
+This confirms that the click ran. Check the relevant request or the saved state separately.
+
+Every standalone JSON receipt and every `batch` row includes `command`, `ok` and `kind`. `ok` indicates whether this call delivered everything required at this stage. `true` corresponds to exit code 0 for a standalone call. `false` comes with a nonzero exit code and a top-level `error`. Use the top-level `kind` to interpret `data`.
+
+| `kind` | How to read the receipt |
+| --- | --- |
+| `result` | Read the command’s own result. Scripts and plugins can return `false`, `null`, `{ "ok": false }` or fields such as `action` as data. `a11y audit` succeeds when it produces a report. Check its findings and coverage separately. An explicit assertion that fails sets `ok` to `false`. |
+| `action` | Check `data.action.status`. On completion, `data.result` holds the original value. Optional observation failure alone leaves `ok` unchanged. If required cleanup fails after the action completes, `ok` is `false` and the receipt keeps `completed` and the result. |
+| `waitingForDialog` | `ok: true` confirms the handoff. The original action is still waiting. Answer with `data.tabId` and `data.dialogId` and track the action with `data.actionId`. |
+
+For strings returned by `eval` or `run-code`, read `data.text` in a `result` receipt and `data.result` in an `action` receipt. An empty string is a valid value.
+
+Screenshots, videos, traces and plugin files appear in `attachments` with `name`, `path` and `contentType`, including on failure when available.
 
 When updating scripts from v9.5.0, check the following fields.
 
@@ -1071,6 +1095,8 @@ The [invocation model](test/model/Invocation.tla) follows one command and the ne
 The `holds-stall` and `action-stall` checks reproduce a driver that never acknowledges an input when the local timeout is removed. The [input hold model](test/model/InputHolds.tla) keeps a tab blocked if the driver cannot confirm cleanup. `reuse-fenced` catches an attempt to reuse it. `other-tab` shows that another tab can still run. CI runs the full suite on Linux, including the expected counterexamples. These checks cover the bounded scenarios and assumptions in each model.
 
 The [bounded drain model](test/model/BoundedDrain.tla) lets an ordinary browser or plugin call go unanswered. In `drain` the command must give up its local wait and release its reservation while keeping the tabs and session open. The `tab-close` and `session-close` counterexamples violate `PreserveBrowser`. The `unbounded` counterexample waits indefinitely and violates `Resolved`. The model treats deadlines as events. Compiled CLI tests exercise the real timers.
+
+Run `sh test/model/check.sh hold-barrier` to check that a held key cannot strand its own release behind an exclusive request. `hold-barrier-late` delays checking the hold until the session is idle. `hold-barrier-early` rejects an exclusive request even when an earlier release can finish first. Both variants must produce counterexamples.
 
 Run `sh test/model/check.sh barrier` to put a session command between a stalled tab and a read on another tab. The read must start while both tabs stay open. Removing the local limit on the page call, its cleanup or the session's wait for page preparation produces a `PeerRuns` counterexample in `barrier-call`, `barrier-cleanup` or `barrier-session` respectively.
 

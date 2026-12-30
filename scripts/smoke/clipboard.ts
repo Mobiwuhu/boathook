@@ -304,7 +304,16 @@ export async function checkClipboard({
 		);
 		assert.match(await fail(...main, "upload", "#files"), /file|usage/i);
 
-		await cli(...main, "clipboard", "write", "--", "--fixture");
+		const before = await data(...sibling, "clipboard", "read", "--text");
+		assert.match(
+			await fail(...main, "clipboard", "write", "--", "--fixture"),
+			/--tab/,
+		);
+		assert.deepEqual(
+			await data(...sibling, "clipboard", "read", "--text"),
+			before,
+		);
+		await cli("clipboard", "write", "--", "--fixture");
 		await cli(...main, "eval", "document.querySelector('#editor').select()");
 		await cli(...main, "clipboard", "paste");
 		await cli(...main, "eval", "document.querySelector('#editor').select()");

@@ -9,11 +9,13 @@ import type { CommandFields, WireRequest } from "../ipc/protocol.ts";
 import type { PluginManifest } from "../plugins/manifest.ts";
 import { commandTimings } from "../runtime/timeout.ts";
 import type { OperandSyntax } from "./definitions/definition.ts";
-import { type Schema, schemaFields } from "./prepare.ts";
+import { longFlag, type Schema, schemaFields } from "./prepare.ts";
+import { defaultTarget, type TargetRule } from "./target.ts";
 
 type CommandCall = Pick<WireRequest, "command" | "input">;
 
 export type CommandContract = {
+	target?: TargetRule;
 	syntax?: OperandSyntax;
 	name: string;
 	schema: { args?: Schema; options?: Schema };
@@ -27,20 +29,23 @@ function catalog(): typeof import("./catalog.ts") {
 export function builtinContracts() {
 	const { commandLeaves, commandDescriptions, selectBuiltinCommand } =
 		catalog();
-	return commandLeaves(commandDescriptions).map(({ name, syntax, schema }) => {
-		const [root = "", ...actions] = name.split(" ");
-		const definition = selectBuiltinCommand(root, actions)?.definition;
-		return {
-			name,
-			syntax,
-			schema,
-			defaultTimeoutMs: definition?.defaultTimeoutMs,
-			stdin: definition?.readCliInput && {
-				field: definition.readCliInput.field,
-				value: definition.readCliInput.value,
-			},
-		};
-	});
+	return commandLeaves(commandDescriptions).map(
+		({ name, syntax, schema, target }) => {
+			const [root = "", ...actions] = name.split(" ");
+			const definition = selectBuiltinCommand(root, actions)?.definition;
+			return {
+				name,
+				syntax,
+				schema,
+				target,
+				defaultTimeoutMs: definition?.defaultTimeoutMs,
+				stdin: definition?.readCliInput && {
+					field: definition.readCliInput.field,
+					value: definition.readCliInput.value,
+				},
+			};
+		},
+	);
 }
 
 // Bun embeds this projection of the same catalog when building the executable.
@@ -70,7 +75,8 @@ const invalid = (reason: string): never => {
 };
 function pluginActions(plugin: PluginManifest) {
 	return indexCommands<CommandContract>(
-		plugin.commands.map(({ path, args, flags }) => ({
+		plugin.commands.map(({ path, args, flags, scope }) => ({
+			target: defaultTarget(scope),
 			name: ["plugin", plugin.id, ...path].join(" "),
 			syntax: "delimited",
 			schema: { args, options: flags },
@@ -88,9 +94,7 @@ export function suppliedByOption(
 }
 export function flagsOf({ schema }: CommandContract) {
 	return schemaFields(schema.options).map(([key, type]) => {
-		const flag = key.startsWith("-")
-			? key
-			: `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+		const flag = key.startsWith("-") ? key : longFlag(key);
 		const name =
 			(typeof type?.inputName === "string" ? type.inputName : undefined) ??
 			key.replace(/^-+/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());

@@ -81,6 +81,10 @@ test("session conflicts describe each tab and omit held key values", async () =>
 		const { inputHold } = await press(page, "a");
 		await press(page, "a", inputHold);
 		await press(other, "b");
+		expect(() => holds.assertIdle(() => true)).not.toThrow();
+		await expect(
+			Promise.try(() => holds.assertIdle((id) => id === "a")),
+		).rejects.toMatchObject({ code: "INPUT_HELD" });
 		const error = await Promise.try(() => holds.assertIdle()).catch((e) => e);
 		expect(error).toMatchObject({
 			code: "INPUT_HELD",

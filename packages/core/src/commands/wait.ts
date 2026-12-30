@@ -109,7 +109,7 @@ export async function handleWait(
 	operand: string | undefined,
 	options: Options,
 	{ executionDeadline, signal }: ExecutionScope,
-	json = false,
+	request: { readonly json?: boolean } = {},
 	condition = parseWaitCondition(operand, options),
 ): Promise<Response> {
 	const { state, text, url, urlMatch, load, fn } = options;
@@ -122,7 +122,7 @@ export async function handleWait(
 		};
 
 	const success = (message: string, data: object): Response =>
-		json ? jsonResponse(data) : { ok: true, data: message };
+		request.json ? jsonResponse(data) : { ok: true, data: message };
 	const timedOut = (condition: string): Response => ({
 		ok: false,
 		code: "WAIT_TIMEOUT",

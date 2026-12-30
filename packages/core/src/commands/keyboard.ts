@@ -6,8 +6,9 @@ import { driverOptions } from "../browser/driver.ts";
 import { driverScope } from "../browser/operations.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { remainingMs } from "../runtime/timeout.ts";
+import type { FieldReply } from "./locator-actions.ts";
 
-type ReplyOptions = { json?: boolean };
+type ReplyOptions = { readonly json?: boolean };
 
 // Typing has a local pacing constraint in addition to the driver timeout.
 function checkTypingTime(pause = 0) {
@@ -118,7 +119,8 @@ export async function handleType(
 	page: Page,
 	locator: Locator,
 	text: string,
-	options: ReplyOptions & { delay: number; clear?: boolean },
+	options: { delay: number; clear?: boolean },
+	request: ReplyOptions,
 ): Promise<Response> {
 	const { clear, delay } = options;
 	checkTypingTime(Math.max(0, Array.from(text).length - 1) * delay);
@@ -228,7 +230,7 @@ export async function handleType(
 			actualLength: actual?.length ?? null,
 			...(warning && { warning }),
 		};
-		return options.json
+		return request.json
 			? jsonResponse(result)
 			: {
 					ok: true,
@@ -247,7 +249,7 @@ export async function handleType(
 export async function handleCheck(
 	locator: Locator,
 	checked: boolean,
-	json: boolean,
+	reply: FieldReply,
 ): Promise<Response> {
 	const field = await locator.elementHandle(driverOptions());
 	if (!field)
@@ -262,18 +264,15 @@ export async function handleCheck(
 				);
 			await field.setChecked(checked, driverOptions());
 		}
-		return json
-			? jsonResponse({ checked, changed })
-			: {
-					ok: true,
-					data: checked
-						? changed
-							? t("commands.keyboard.checked")
-							: t("commands.keyboard.alreadyChecked")
-						: changed
-							? t("commands.keyboard.unchecked")
-							: t("commands.keyboard.alreadyUnchecked"),
-				};
+		return reply({ checked, changed }, () =>
+			checked
+				? changed
+					? t("commands.keyboard.checked")
+					: t("commands.keyboard.alreadyChecked")
+				: changed
+					? t("commands.keyboard.unchecked")
+					: t("commands.keyboard.alreadyUnchecked"),
+		);
 	} finally {
 		await field.dispose().catch(() => {});
 	}

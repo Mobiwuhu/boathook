@@ -132,7 +132,8 @@ function scrollAndMeasure(
 export async function handleScroll(
 	page: DocumentRoot,
 	operation: ScrollOperation,
-	{ selector, json }: { selector?: string; json?: boolean } = {},
+	request: { readonly json?: boolean } = {},
+	selector?: string,
 ): Promise<Response> {
 	const target = await attachedTarget(page, selector ?? ":root");
 	const movement = await target.evaluate(
@@ -140,7 +141,7 @@ export async function handleScroll(
 		{ operation, useDocument: selector === undefined },
 		driverOptions(),
 	);
-	if (json) return jsonResponse(movement);
+	if (request.json) return jsonResponse(movement);
 	const edge = movement.atBoundary ? t("commands.scroll.atBoundary") : "";
 	return {
 		ok: true,
@@ -155,11 +156,11 @@ export async function handleScroll(
 export async function handleScrollIntoView(
 	page: DocumentRoot,
 	target: string,
-	{ json }: { json?: boolean } = {},
+	request: { readonly json?: boolean } = {},
 ): Promise<Response> {
 	const resolved = await attachedTarget(page, target);
 	await resolved.scrollIntoViewIfNeeded(driverOptions());
-	return json
+	return request.json
 		? jsonResponse({ scrolled: target })
 		: { ok: true, data: t("commands.scroll.scrolledIntoView", { target }) };
 }

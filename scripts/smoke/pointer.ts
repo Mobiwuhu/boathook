@@ -55,11 +55,18 @@ export async function checkPointer(
 		"<title>Pointer destination</title><script>document.documentElement.dataset.initialWidth=innerWidth</script><p>Destination</p>";
 	const frame =
 		'<title>Pointer child</title><button id="button">Child button</button><script>document.documentElement.dataset.pointerEvents="[]";for(const type of ["dblclick","wheel","touchstart","touchend"]) document.addEventListener(type,event=>{const data=document.documentElement.dataset;const events=JSON.parse(data.pointerEvents);events.push({type,id:event.target.id,x:event.clientX,y:event.clientY,trusted:event.isTrusted,dx:event.deltaX,dy:event.deltaY});data.pointerEvents=JSON.stringify(events)});</script>';
+	let releaseStep: (() => void) | undefined;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch(request) {
+		async fetch(request) {
 			const path = new URL(request.url).pathname;
+			if (path === "/first-step") {
+				await new Promise<void>((resolve) => {
+					releaseStep = resolve;
+				});
+				return new Response(null, { status: 204 });
+			}
 			const headers = { "Content-Type": "text/html; charset=utf-8" };
 			return new Response(
 				path === "/frame"
@@ -457,6 +464,52 @@ export async function checkPointer(
 		assert.equal(moves.at(-1)?.x, 180.5);
 		assert.equal(moves.at(-1)?.y, 250.25);
 		assert.ok(moves.every((event) => event.trusted));
+
+		// A script and the CLI share the physical page's pointer. Block only
+		// step one so Chrome acknowledges it after the CLI has timed out.
+		await cli("run-code", "await page.mouse.move(140, 200)");
+		await events();
+		await cli(
+			"eval",
+			`addEventListener("mousemove", () => {
+			const request = new XMLHttpRequest();
+			request.open("GET", "/first-step", false);
+			request.send();
+		}, { once: true })`,
+		);
+		try {
+			const error = await fail(
+				"--timeout",
+				"1500",
+				"mouse",
+				"move",
+				"260",
+				"200",
+				"--steps",
+				"3",
+			);
+			assert.equal(error.code, "COMMAND_OUTCOME_UNKNOWN");
+			assert.ok(
+				releaseStep,
+				"Chrome must receive the first move before timeout",
+			);
+		} finally {
+			releaseStep?.();
+		}
+		await cli("mouse", "move", "120", "200", "--steps", "2");
+		assert.deepEqual(
+			(await events())
+				.filter((e) => e.type === "pointermove")
+				.map((e) => [e.x, e.y, e.trusted]),
+			[
+				[180, 200, true],
+				[150, 200, true],
+				[120, 200, true],
+			],
+		);
+		console.log(
+			"PASS: cancelled mouse steps stay unsent and the next move starts at the last dispatched point",
+		);
 		await data("mouse", "move", "-3", "20");
 		await cli("mouse", "move", "180", "250");
 		for (const args of [["0", "19.5"], ["-30", "0"], []]) {

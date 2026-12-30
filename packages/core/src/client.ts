@@ -11,7 +11,14 @@ export {
 	suppliedByOption,
 } from "./commands/call.ts";
 export { unknownFlagsError } from "./commands/flags.ts";
-export { schemaFields } from "./commands/prepare.ts";
+export { longFlag, schemaFields } from "./commands/prepare.ts";
+export {
+	defaultTarget,
+	enabledByDefault,
+	type TargetRule,
+	targetError,
+	targetFor,
+} from "./commands/target.ts";
 export { inputHoldId, videoLabel } from "./ipc/protocol.ts";
 export {
 	type CommandSuccess,

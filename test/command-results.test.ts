@@ -70,9 +70,15 @@ test("both run-code sources reject non-JSON results before crossing the channel"
 });
 
 test("plugin business data and attachments remain distinct in IPC receipts", async () => {
+	const businessData = {
+		ok: true,
+		data: "42",
+		kind: "action",
+		action: { status: "completed" },
+		result: false,
+	};
 	await withSession(
 		async (socketPath, dir) => {
-			const businessData = { ok: true, data: "42" };
 			expect(
 				await sendSocketRequest(socketPath, { cmd: "fixture:data", args: [] }),
 			).toEqual({ ok: true, format: "json", data: businessData });
@@ -102,13 +108,14 @@ test("plugin business data and attachments remain distinct in IPC receipts", asy
 					create({ command }) {
 						return { commands: [
 							command.page({ name: "data", summary: "Return business data",
-								run() { return { ok: true, data: "42" }; },
+								run() { return ${JSON.stringify(businessData)}; },
 							}),
 							command.page({ name: "value", summary: "Return a value with an attachment",
 								async run() {
 									const path = ${JSON.stringify(join(dir, "value.txt"))};
 									await Bun.write(path, "42");
-									return pluginResponse("42", [{ name: "Fixture", path, contentType: "text/plain" }]);
+									const value = pluginResponse("42", [{ name: "Fixture", path, contentType: "text/plain" }]);
+									return Object.assign(value, { kind: "waitingForDialog" });
 								},
 							}),
 						] };

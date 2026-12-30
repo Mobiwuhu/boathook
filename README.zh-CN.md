@@ -534,14 +534,19 @@ boathook --session qa scrollintoview @e123
 
 ```bash
 boathook --json --session qa --observe click '#save'
+boathook --json --session qa --tab checkout --observe run-code 'async page => { await page.keyboard.press("Shift+Enter") }'
 boathook --session qa --tab "$TAB_ID" snapshot
 ```
 
-在导航、点击、表单编辑、上传、按键、滚动、手势或条件等待命令前加 `--observe`。下载等待和读取命令保留原输出。
+`press Shift+Enter` 把组合键发送给当前获得键盘焦点的元素。先核对焦点是否在目标编辑框内。选择标签页不会自动聚焦输入框。在 `run-code` 中可以用 `await page.locator("#editor").press("Shift+Enter")` 指定编辑框。`find` 省略动作时默认点击，只想读取内容时请明确写 `text`。
 
-内置页面动作即使返回 JSON 错误，也应检查 `data.action.status`。`not-started` 表示尚未进入输入准备和动作处理，`unknown` 表示动作可能已经生效，请先核对目标再决定是否重试。原错误和退出码保持不变。使用 `--observe` 时，`skipped` 表示没有进行后续页面读取，网络摘要仍可能包含请求。规划前报错或客户端断连时，可能拿不到动作回执。
+在导航、点击、表单编辑、上传、按键、滚动、手势、`viewport set`、`eval`、`run-code` 或条件等待命令前加 `--observe`。读取命令和 `wait --download` 保留原输出。
 
-动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。`data.observation.snapshot` 与 `snapshot --delta` 的 `data` 读法相同。文本用 `-` 和 `+` 标出变更行。JSON 先看 `kind` 再读节点。
+`run-code` 从脚本开始时在选中的标签页收集请求和页面异常。即使脚本打开或聚焦其他页，脚本返回后也只在原页读取一次快照。原页关闭时，保留脚本结果，观察状态为 `failed`。原页的快照无法证明脚本在其他页面做了什么。省略 `--observe` 时，脚本保持原有输出。
+
+顶层 `kind` 为 `action` 时，即使 `ok` 为 `false`，也要检查 `data.action.status`。`not-started` 表示尚未进入输入准备和动作处理，`unknown` 表示动作可能已经生效，请先核对目标再决定是否重试。原错误和退出码保持不变。使用 `--observe` 时，`skipped` 表示没有进行后续页面读取，网络摘要仍可能包含请求。规划前报错或客户端断连时，可能拿不到动作回执。
+
+动作完成后，`data.result` 保留原结果。`data.observation.tabId` 指明实际读取的标签页，点击后跟随新页时读取新页。`data.observation.snapshot` 与 `snapshot --delta` 的 `data` 读法相同。文本用 `-` 和 `+` 标出变更行。读取节点前先看 `data.observation.snapshot.kind`。
 
 - `full` 返回 `nodes`，替换原视图。首次采集、导航、切换视图、树或补丁过大时都会返回完整结果。
 - `delta` 返回 `patch`，按顺序应用到上一份 `nodes` 数组。每项包含操作 `op`（`add`、`remove` 或 `replace`）、由从零开始的下标和属性名组成的 `path` 数组。新增和替换还会提供 `value`。
@@ -553,7 +558,7 @@ boathook --session qa --tab "$TAB_ID" snapshot
 
 `data.observation.network.requestIds` 列出观察窗口内该页发起的前 20 个 HTTP 请求 ID。`requests` 是总数，`truncated` 表示是否省略了 ID。观察超时时也会保留已收集到的摘要。历史淘汰前，在同一页用 `network request-body ID` 和 `network response-body ID` 核对详情。窗口内可能混入后台请求，延迟请求可能落在窗口外。即使 `settled` 为真，也应核对目标对象和保存后的值。
 
-如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，只需在观察页重新运行 `snapshot`。重复操作可能导致二次提交。遇到弹窗时先答复，即可取得原动作的结果。
+如果动作已完成，观察状态为 `busy`、`failed` 或 `timeout`，先用 `tab list` 核对 `data.observation.tabId`。仅在原观察页仍打开时运行 `boathook --session qa --tab "$TAB_ID" snapshot`。确认目标页已关闭时，`data.observation.error.code` 为 `TAB_GONE`。页已关闭或无法确认时，按业务标识只读核对结果，避免重复提交。
 
 ### 恢复会话
 
@@ -570,12 +575,15 @@ boathook --session qa tab list
 
 - 会话名和模板名限 1 至 64 个 ASCII 字符。首位用英文字母或数字，后续还可以用点、短横线和下划线。标签页名称沿用这些规则，区分大小写，在会话内唯一。序号仅用于展示，`t-` 前缀留给自动生成的 ID。
 - `tab list` 列出从 1 开始的序号、ID、名称、上次加载时的标题、网址和当前页标记。列表直接读取已登记的信息，未知标题在 JSON 中为 `null`。要读取实时标题，请执行 `title`。收到命令时，boathook 把 `--tab NAME` 解析为 ID。改名保留 ID，排队期间目标页关闭则返回 `TAB_GONE`。省略 `--tab` 时，轮到命令执行才确定当前页。
+- `--json --llms-full` 中的 `scope` 表示调度范围。`sessionWhen` 指出哪个参数会让页面命令改为独占会话，例如 `reload --hard` 的 `hard`。`target` 说明选页规则。`required` 要求提供 `--tab`，`page` 默认选择当前页，`inventory` 只校验指定页，`session` 拒绝 `--tab`。条件目标在指定字段启用时取 `present`，否则取 `absent`。若 `enabledByDefault` 为真，省略该字段也取 `present`。例如，给 `seo` 或 `responsive` 指定网址后，请去掉 `--tab`。
+- `tab list` 和 `video status` 等查询会检查 `--tab` 指定的页是否存在，仍返回整个会话的状态。`offline on` 等无需页面的会话写操作会在生效前拒绝 `--tab`。两类命令均拒绝 `--snapshot-id` 和 `--input-hold`。
+- 写入 Cookie 或 localStorage 时，选页用于确定来源，其他同源页面也能读到变更。脚本独占会话，即使写入其他页，也只观察起始页。
 - 网页弹出的新窗口会登记为未命名标签页。`tab list` 显示来源页。直接或通过 `find` 在当前页执行 `click` 时，只有 Chrome 确认了一次用户手势、唯一新页准备完成且期间未重新选页，才跟随新页。直接或通过 `find` 执行 `check` 都保留原选择。显式 `--tab`、多个候选、延迟或归属不明确的弹窗均保留原选择。切换后请在新页重新获取快照。
 - 点击开窗时，JSON 回执的 `action.tabId` 标明来源页，`openedTabIds` 列出已登记的新页，`activeTabId` 标明最终的 CLI 当前页。晚到的新页可用 `tab list` 查看。用 `tab switch` 同时切换 Chrome 前台和 CLI 当前页。
 - `tab close` 默认关闭当前页，也可以用 `--tab 名称` 或 `--tab ID` 选页。关闭当前页后会选中下一页，关闭末页则选中前一页。空会话保持为空，直到新建标签页或在启动时指定网址。
 - 原生弹窗默认手动处理。用 `boathook --session qa --tab "$TAB_ID" dialog auto-accept`、`dialog auto-dismiss` 或 `dialog auto-off` 设置该页后续弹窗的策略。自动接受和拒绝都会让 alert 继续。接受 confirm 返回 `true`，接受 prompt 提交默认值，接受 beforeunload 允许离开页面。拒绝 confirm 返回 `false`，拒绝 prompt 返回 `null`，拒绝 beforeunload 取消导航。策略在标签页存活期间有效，重建标签页后恢复默认。用 `dialog status` 查询当前策略。
-- 内置页面操作遇到原生弹窗时，JSON 先返回 `waitingForDialog`、`actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
-- 答复后会收到下一次等待或原动作的执行结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。完成后只保留状态。内置页面动作超时时，boathook 会拒绝该动作正在等待的弹窗。结果未知时请先检查页面，避免重复提交。
+- 内置页面操作遇到原生弹窗时，先返回 `kind: "waitingForDialog"`，`data` 中含 `actionId`、`tabId` 和 `dialogId`。原动作继续占用该标签页。在同一终端运行 `boathook --json --session qa --tab "$TAB_ID" dialog accept --dialog-id "$DIALOG_ID"`，也可以用 `dialog dismiss` 拒绝。输入框的答复文字放在 `accept` 后。省略标识时，只答复命令到达时该页正在等待的弹窗。
+- 答复后会收到下一次等待或原动作的执行结果。最后一次有效答复决定输出格式。即使原动作以文本模式发起，在答复命令上加 `--json` 也能拿到结构化结果。等待期间和完成后 60 秒内，可用 `dialog status --action-id "$ACTION_ID"` 查询状态。查询的 `kind` 始终是 `result`，即使 `data.waitingForDialog` 为 `true`。完成后只保留状态。内置页面动作超时时，boathook 会拒绝该动作正在等待的弹窗。结果未知时请先检查页面，避免重复提交。
 - `run-code` 的 Worker 退出时，未处理的弹窗保留在原标签页，超时或断连也一样。新的页面操作遇到已有弹窗会返回 `DIALOG_OPEN`，并提示标签页和弹窗 ID。先用 `boathook --session qa --tab "$TAB_ID" dialog status` 查看内容，再在该页接受或拒绝。答复后，网页里已经执行到一半的代码可能继续运行，已终止的 Worker 不会恢复。
 
 </details>
@@ -837,11 +845,15 @@ boathook --json --session qa --timeout 5000 batch <<'END'
 END
 ```
 
-在外层用 `--session NAME`、`BOATHOOK_SESSION` 或 `--draft NAME` 选择目标，并选定输出格式。`--tab`、`--snapshot-id`、`--input-hold` 和 `--observe` 写在对应行的命令前。外层 `--timeout` 对每条命令分别生效，行内可以覆盖。两处均省略时沿用命令原有时限。
+在外层用 `--session NAME`、`BOATHOOK_SESSION` 或 `--draft NAME` 选择目标，并选定输出格式。`--tab`、`--snapshot-id`、`--input-hold`、`--step` 和 `--observe` 写在对应行的命令前。外层 `--timeout` 对每条命令分别生效，行内可以覆盖。两处均省略时沿用命令原有时限。
 
 输入采用 UTF-8，每行最多 1 MiB。末行可直接以文件结束符收尾。空输入、空行或无效数组会报错。只接受浏览器命令和已启用的插件动作。本机管理命令、帮助、嵌套批次、`eval --stdin` 和 `run-code --input -` 均不可用。可以直接传入表达式或脚本输入，也可用 `--input FILE` 传入脚本数据。
 
-发送输入时同步读取标准输出。CLI 写完当前回执才提交下一条命令，首次失败即以非零状态退出。每条命令独立排队，其他客户端可在两条命令之间操作。已完成的修改会保留。断连或超时后，先核对页面或服务端状态再决定是否重做写操作。
+发送输入时同步读取标准输出。CLI 写完当前回执后，`ok: true` 才提交下一行。`ok: false` 立即停止，退出码与单独执行这条命令时相同。每行独立排队、选页，其他客户端可在两行之间操作。已完成的修改会保留。断连或超时后，先核对页面或服务端状态，切勿整批重放。
+
+另一个客户端可以在 `focus` 和 `press` 两行之间执行 `tab switch`，也可以改变同一页的焦点。指定 Tab ID 只能固定页面。需要连续执行时，在一条脚本中定位编辑框并按键。
+
+例如，首行脚本关闭 A 后，即使观察失败，预先发送的下一行 `press` 仍可能在当前页 B 执行。要限定在 A，请在每一行用 `--tab` 指定 A 的原 ID。后续写入依赖快照、焦点或弹窗答复时，先读回执并核对目标，再发送下一行。
 
 ## 读取 JSON 回执
 
@@ -852,10 +864,22 @@ boathook --json --session qa click '#save'
 ```
 
 ```json
-{"ok":true,"command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
+{"ok":true,"kind":"result","command":"click","session":"qa","data":{"clicked":true,"target":"#save","button":"left","clickCount":1}}
 ```
 
-这条回执仅确认点击已执行。保存是否成功还要查对应请求或回读保存结果。加上 `--observe` 后，用 `data.action.status` 判断动作状态，从 `data.result` 读动作结果，从 `data.observation` 读页面检查结果。截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。失败时也可以读取已生成的附件。
+这条回执确认点击已执行。要确认保存成功，还要查对应请求或回读保存结果。
+
+使用 `--json` 时，单条命令和 `batch` 每行都返回 `command`、`ok` 和 `kind`。`ok` 表示本次调用是否完成了当前必须交付的内容。`true` 对应单条退出码 0，`false` 对应非零退出码和顶层 `error`。按顶层 `kind` 读取 `data`。
+
+| `kind` | 如何读取 |
+| --- | --- |
+| `result` | 按命令读取结果。脚本或插件返回的 `false`、`null`、`{ "ok": false }` 和同名 `action` 字段都是数据。`a11y audit` 生成报告即成功，需另读发现和检查范围。显式断言不满足时 `ok` 为 `false`。 |
+| `action` | `data.action.status` 表示动作进度，完成后从 `data.result` 读取原值。可选观察失败本身不改变 `ok`。若动作已完成但必要的恢复步骤失败，仍保留 `completed` 和原值，`ok` 为 `false`。 |
+| `waitingForDialog` | `ok: true` 表示已交接弹窗，原动作仍在等待。用 `data.tabId` 和 `data.dialogId` 答复，用 `data.actionId` 跟踪原动作。 |
+
+`eval` 和 `run-code` 返回字符串时，普通回执从 `data.text` 读取，动作回执从 `data.result` 读取。空字符串也是有效值。
+
+截图、录像、trace 和插件文件列在 `attachments` 中，每项含 `name`、`path` 和 `contentType`。失败时也可以读取已生成的附件。
 
 从 v9.5.0 更新脚本时，重点检查以下字段。
 
@@ -1071,6 +1095,8 @@ sh test/model/check.sh drop
 `holds-stall` 和 `action-stall` 检查取消本地等待期限后，驱动一直不回应输入的情况。[按压模型](test/model/InputHolds.tla)在驱动无法确认清理成功时阻止复用该页。`reuse-fenced` 检查错误放行，`other-tab` 展示另一页仍能工作。Linux CI 运行全套模型并核对预期反例。检查结论限于各模型定义的场景和假设。
 
 [超时收尾模型](test/model/BoundedDrain.tla)允许普通浏览器或插件调用一直不返回。`drain` 检查命令能否停止本地等待、释放执行权并保留标签页和会话。`tab-close` 和 `session-close` 分别模拟自动关页和停会话，两者都会违反 `PreserveBrowser`。`unbounded` 模拟无限等待，违反 `Resolved`。模型将期限抽象成事件，实际时长由编译版测试验证。
+
+运行 `sh test/model/check.sh hold-barrier`，检查持有按键时，独占请求会不会挡住解除冲突所需的松键。`hold-barrier-late` 等到整个会话空闲才检查按压，`hold-barrier-early` 在前序松键仍能完成时提前拒绝独占请求，两种错误策略都应产生反例。
 
 运行 `sh test/model/check.sh barrier`，在受阻页和另一页的读取之间插入一条会话命令。两页必须保持打开，另一页的读取必须真正开始。`barrier-call`、`barrier-cleanup` 和 `barrier-session` 分别去掉页面调用、清理和会话等待页面准备的本地时限，均应产生违反 `PeerRuns` 的反例。
 

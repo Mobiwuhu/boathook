@@ -315,7 +315,23 @@ export async function checkPinAndDialogs({
 			const complete = (...words: string[]) =>
 				invoke(["--boathook-complete", shell, ...words]);
 			assert.match((await complete("tab", "")).out, /switch/);
+			const scoped = (await complete("--tab", other, "tab", "")).out;
+			assert.match(scoped, /switch/);
+			assert.doesNotMatch(scoped, /\bnew\b/);
+			assert.doesNotMatch(
+				(await complete("--tab", other, "off")).out,
+				/offline/,
+			);
 			assert.match((await complete("dialog", "")).out, /auto-off/);
+			assert.match((await complete("responsive", "--u")).out, /--url/);
+			assert.doesNotMatch(
+				(await complete("--tab", other, "responsive", "--u")).out,
+				/--url/,
+			);
+			assert.match(
+				(await complete("--tab", other, "clipboard", "write", "--s")).out,
+				/--system/,
+			);
 			assert.match((await complete("--ta")).out, /--tab/);
 		}
 		console.log(

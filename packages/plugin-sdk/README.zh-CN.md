@@ -58,6 +58,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 普通页面命令使用 SDK 定义的 `PluginPage`、`PluginHandle` 和 `PluginElement`。宿主负责适配底层驱动。只有确实需要原生能力时，才在 `prepareContext` 中直接使用 `context`，或在 `preparePage` 中使用 `rawPage`。这些原生接口的类型随 Patchright 版本变化。
 
+命令结束后，命令回调随之失去页面操作权限。受信初始化钩子安装在原生对象上的监听器仍能在命令队列之外独立派发输入。建议只用这些监听器观察页面，用 `onDispose` 释放监听器。写入操作放在命令调用内。
+
 `create({ command })` 是同步工厂。每个运行中的会话为本插件调用一次，共享状态保存在闭包中。打包也会调用工厂收集命令声明，浏览器初始化放在生命周期钩子里。
 
 - `command.page({ name, summary, args, flags, run })` 将 `{ page, input, execution }` 交给 `run`。boathook 在前面的会话独占操作结束后绑定标签页。同一页按序执行至清理结束，不同页可以并行。
@@ -65,7 +67,7 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 - `command.inspect({ name, summary, args, flags, run })` 只提供 `input`、`execution` 和 `config.current` 副本。检查按会话顺序执行，不能改配置或访问页面，也不会更新 `LAST USED`。
 - `command.session({ name, summary, args, flags, run })` 将 `{ config, input, execution }` 交给 `run`。命令在会话内独占执行，零页时也可用。`config.current` 提供含默认值的已提交配置。返回 `config.change(saved => ({ options, data }))` 可提交新的配置和成功回执。
 - `input` 由解析后的 `args` 与 `flags` 合并而成，字段名必须唯一。文件参数用 `callerPath()` 按调用 CLI 时的目录解析相对路径。文件列表用 `z.array(callerPath())`。
-- 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。
+- 用 `execution.signal` 响应取消，通过 `execution.remainingMs()` 将剩余时间交给下游调用。直接返回业务数据，或用 `pluginResponse(data, attachments)` 提供附件。抛出 `CommandError(code, message, exitCode, attachments)` 提供结构化错误。 CLI 将返回值放在 `data` 中，顶层 `kind` 为 `result`。正常返回 `false` 或 `{ "ok": false }` 也算成功。抛错时请填写非空的错误码和消息。CLI 保留 1 到 255 的整数退出码，失败退出码无效时使用 1。
 
 每次命令调用都会获得独立的原生 `AbortSignal`。宿主会捕获直接注册在 `execution.signal` 上的监听器抛出的异常和返回的 Promise 拒绝。插件和守护进程共用进程。插件应自行处理定时器、独立异步任务和自建信号监听器中的异常。插件里的同步死循环可能阻塞守护进程。
 

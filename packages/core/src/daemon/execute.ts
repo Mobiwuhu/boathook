@@ -522,7 +522,7 @@ export async function startServer(
 								AsyncLocalStorage.bind(serve(plan.bind(tabId))),
 							),
 						}
-					: { run: AsyncLocalStorage.bind(serve(plan.run)) };
+					: { check: plan.check, run: AsyncLocalStorage.bind(serve(plan.run)) };
 
 			const started = await scheduler
 				.enqueue(

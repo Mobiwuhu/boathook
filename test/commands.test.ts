@@ -22,7 +22,7 @@ describe("handleGoto", () => {
 			page as never,
 			"https://example.com",
 			undefined,
-			true,
+			{ json: true },
 		);
 		expect(result).toEqual({
 			ok: true,

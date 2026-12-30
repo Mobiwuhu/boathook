@@ -47,20 +47,20 @@ type ActivationOptions = {
 	near?: string;
 	input?: ClickInput;
 	double?: boolean;
-	json?: boolean;
+	request?: { readonly json?: boolean };
 };
 
 export async function handleClick(
 	page: DocumentRoot,
 	locator: Locator,
 	target: string,
-	{ near, input, double, json }: ActivationOptions = {},
+	{ near, input, double, request }: ActivationOptions = {},
 ): Promise<Response> {
 	const activate = async (element: Locator | ElementHandle) => {
 		const options = { ...driverOptions(), ...clickInput(input ?? {}) };
 		if (double) await element.dblclick(options);
 		else await element.click(options);
-		if (json)
+		if (request?.json)
 			return jsonResponse({
 				clicked: true,
 				target,

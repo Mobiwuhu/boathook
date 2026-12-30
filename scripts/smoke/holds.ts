@@ -16,16 +16,28 @@ type InputEvent = {
 
 export async function checkHolds({ run, command, sessions }: Harness) {
 	const navigate = Promise.withResolvers<void>();
+	const waiting = Promise.withResolvers<void>();
+	const released = Promise.withResolvers<void>();
 	let pendingMove: (() => void) | undefined;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
-			if (new URL(request.url).pathname === "/navigate") {
+			const { pathname } = new URL(request.url);
+			if (pathname === "/wait-for-release") {
+				waiting.resolve();
+				await released.promise;
+				return new Response("released");
+			}
+			if (pathname === "/release" && request.method === "POST") {
+				released.resolve();
+				return new Response(null, { status: 204 });
+			}
+			if (pathname === "/navigate") {
 				await navigate.promise;
 				return new Response(null, { status: 204 });
 			}
-			if (new URL(request.url).pathname === "/pending-move") {
+			if (pathname === "/pending-move") {
 				await new Promise<void>((resolve) => {
 					pendingMove = resolve;
 				});
@@ -215,7 +227,46 @@ export async function checkHolds({ run, command, sessions }: Harness) {
 		await page("other", "press", "a");
 		assert.equal(last(await events("other"), "keydown", "a")?.shift, false);
 		await carried(first, key, "press", "a");
-		await carried(first, key, "keyup", "Shift");
+		await carried(
+			first,
+			key,
+			"eval",
+			`addEventListener("keyup", e => {
+				if (e.isTrusted && e.key === "Shift") fetch("/release", {method: "POST"})
+			}, {once: true})`,
+		);
+		const peer = page(
+			"other",
+			"--timeout",
+			"6000",
+			"eval",
+			'fetch("/wait-for-release").then(r => r.text())',
+		);
+		try {
+			await Promise.race([waiting.promise, peer]);
+			const refused = await command([
+				"--json",
+				"--session",
+				name,
+				"--timeout",
+				"2000",
+				"run-code",
+				"1",
+			]);
+			const receipt = JSON.parse(refused.out);
+			assert.equal(receipt.error?.code, "INPUT_HELD");
+			assert.equal(refused.code, 2);
+			assert.equal(receipt.kind, "result");
+			assert.equal(receipt.error.details.holds[0].tabId, first);
+			await carried(first, key, "keyup", "Shift");
+			assert.equal(await peer, "released");
+		} finally {
+			released.resolve();
+			await peer;
+		}
+		console.log(
+			"PASS: held input rejects an exclusive command before it can block the keyup another tab awaits",
+		);
 		const recorded = await events(first);
 		const typed = recorded.findLast(
 			(event) => event.type === "keydown" && /^[aA]$/.test(event.key ?? ""),

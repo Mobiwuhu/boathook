@@ -104,7 +104,10 @@ export async function runPluginCommand({
 			"PLUGIN_NOT_ENABLED",
 			t("cli.plugins.sessionNotEnabledPlugin", { session, id }),
 		);
-	const call = commandCall(["plugin", id, ...path], plugin, onCommand);
+	const call = commandCall(["plugin", id, ...path], plugin, onCommand, {
+		tab,
+		snapshotId,
+	});
 	if (inputHold || observe)
 		throw new CommandError(
 			"INVALID_ARGUMENTS",

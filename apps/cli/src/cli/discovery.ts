@@ -4,34 +4,36 @@ import {
 	installedPlugins,
 	sessionPluginManifests,
 } from "@boathook/core";
+import {
+	type CommandContract,
+	defaultTarget,
+	enabledByDefault,
+	longFlag,
+	type TargetRule,
+	targetError,
+} from "@boathook/core/client";
 import { getLanguage, t } from "@boathook/i18n";
 import { indexCommands } from "@boathook/plugin-sdk";
 import {
 	type PluginManifest,
 	pluginManifestSchema,
 } from "@boathook/plugin-sdk/manifest";
-import { readHelpPath } from "./operands.ts";
-import { jsonFlag, longFlag } from "./options.ts";
+import { optionSpellings, readHelpPath } from "./operands.ts";
+import { jsonFlag } from "./options.ts";
 import type { CommandTarget } from "./parse.ts";
 import { createProgram } from "./program.ts";
 
-type Properties = {
-	properties?: Record<
-		string,
-		| boolean
-		| { type?: string | string[]; description?: string; enum?: unknown[] }
-	>;
-	required?: string[];
-};
 export type CommandDescription = {
 	name: string;
 	description: string;
 	scope?: "session" | "page" | "inspect";
+	target?: TargetRule;
+	sessionWhen?: string;
 	usage?: string;
 	flags?: string[];
 	subcommands?: readonly string[];
 	actions?: Record<string, CommandDescription>;
-	schema?: { args?: Properties; options?: Properties };
+	schema?: CommandContract["schema"];
 };
 
 const helpCommand: CommandDescription = {
@@ -116,6 +118,7 @@ export async function describeCommands({
 				return (await localizedCommands(plugin)).map(
 					({ path, summary, usage, args, flags, scope }) => ({
 						scope,
+						target: defaultTarget(scope),
 						name: ["plugin", id, ...path].join(" "),
 						plugin: { id, version, apiVersion, optionsSchema },
 						description: summary,
@@ -167,13 +170,38 @@ export function helpFor(
 	return { name, matches };
 }
 
-export function commandFlags(command: CommandDescription): string[] {
-	return (
+export function commandFlags(
+	command: CommandDescription,
+	globals?: CommandTarget,
+): string[] {
+	const flags =
 		command.flags ??
 		Object.keys(command.schema?.options?.properties ?? {})
 			.map(longFlag)
-			.filter((word) => /^--[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(word))
-	);
+			.filter((word) => /^--[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(word));
+	const { target, sessionWhen, schema, name } = command;
+	const selector = typeof target === "object" ? target : undefined;
+	if (!globals || !schema || (!selector && !sessionWhen)) return flags;
+	let allowed = flags;
+	for (const { field, positive, negative } of optionSpellings({ name, schema })
+		.options) {
+		const rule = field.name === selector?.field ? selector : undefined;
+		if (!rule && field.name !== sessionWhen) continue;
+		if (rule && targetError(name, rule.present, globals))
+			allowed = allowed.filter((flag) => !positive.includes(flag));
+		if (
+			field.type !== "boolean" ||
+			!enabledByDefault(schema, field.name) ||
+			(rule && targetError(name, rule.absent, globals))
+		)
+			continue;
+		// A declared --no-foo can shadow the negation. Use the parser's spelling.
+		allowed = [
+			...allowed,
+			negative ?? /* i18n-technical: Boolean option */ `--${field.name}=false`,
+		];
+	}
+	return allowed;
 }
 
 function usageFor(command: CommandDescription): string {
@@ -227,6 +255,54 @@ function withUsage(command: CommandDescription): CommandDescription {
 	};
 }
 
+function targetHelp(command: CommandDescription) {
+	const { target, sessionWhen, scope } = command;
+	if (!target) return [];
+	const fieldName = (name: string) => {
+		const flag = longFlag(name);
+		return command.schema?.options?.properties?.[flag] ? flag : name;
+	};
+	const hints: string[] = [];
+	if (sessionWhen)
+		hints.push(
+			t(
+				command.schema && enabledByDefault(command.schema, sessionWhen)
+					? "cli.discovery.defaultScope"
+					: "cli.discovery.conditionalScope",
+				{ field: fieldName(sessionWhen) },
+			),
+		);
+	else if (scope === "session" && target !== "session")
+		hints.push(t("cli.discovery.sessionAccess"));
+	if (typeof target === "object")
+		hints.push(
+			t(
+				target.enabledByDefault
+					? "cli.discovery.defaultTarget"
+					: "cli.discovery.conditionalTarget",
+				{
+					field: fieldName(target.field),
+					present: targetLabel(target.present),
+					absent: targetLabel(target.absent),
+				},
+			),
+		);
+	else if (target !== "page" || scope !== "page")
+		hints.push(targetLabel(target));
+	return hints;
+}
+function targetLabel(target: Extract<TargetRule, string>) {
+	switch (target) {
+		case "page":
+			return t("cli.discovery.selectedPage");
+		case "required":
+			return t("cli.discovery.requiredTab");
+		case "session":
+			return t("cli.discovery.noPage");
+		case "inventory":
+			return t("cli.discovery.inventory");
+	}
+}
 export function commandHelp(command: CommandDescription): string {
 	const fields = Object.entries(command.schema?.options?.properties ?? {});
 	const usage = command.usage ?? usageFor(command);
@@ -237,6 +313,7 @@ export function commandHelp(command: CommandDescription): string {
 	return [
 		command.description,
 		usage,
+		...targetHelp(command),
 		...fields.flatMap(([name, field]) => {
 			const description =
 				typeof field === "object" ? field.description : undefined;

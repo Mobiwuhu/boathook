@@ -1,5 +1,6 @@
 import {
 	inputHoldId,
+	longFlag,
 	MAX_TIMEOUT_MS,
 	parseProfileName,
 	profileNameSchema,
@@ -86,10 +87,6 @@ const globals = {
 	),
 };
 export const globalOptions = object(globals);
-
-export function longFlag(name: string): string {
-	return `--${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-}
 
 export const globalFlags = Object.keys(globals).map(longFlag);
 

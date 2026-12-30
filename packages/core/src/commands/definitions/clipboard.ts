@@ -21,13 +21,14 @@ export const clipboardCommands = commandGroup(
 	},
 	{
 		read: parsedSessionCommand({
+			target: { field: "system", present: "page", absent: "inventory" },
 			description: t("help.clipboard.readClipboardMetadataOrExplicitlyInclude"),
 			keepsSnapshot: true,
 			options: clipboardOptions.extend({ text: z.boolean().optional() }),
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
-					actionTarget: origin === undefined ? undefined : "page",
+					annotate: origin !== undefined,
 					run: ({ clipboard, withPage, request, signal }) => {
 						const read = (target: Parameters<typeof clipboardCommand>[3]) =>
 							clipboardCommand(clipboard, { action: "read" }, origin, target, {
@@ -43,6 +44,8 @@ export const clipboardCommands = commandGroup(
 			},
 		}),
 		write: parsedSessionCommand({
+			target: { field: "system", present: "page", absent: "session" },
+			annotate: true,
 			syntax: "delimited",
 			description: t("help.clipboard.writeTextClipboard"),
 			keepsSnapshot: true,
@@ -51,7 +54,6 @@ export const clipboardCommands = commandGroup(
 			plan: ({ args, options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
-					actionTarget: origin === undefined ? "session" : "page",
 					run: ({ clipboard, withPage, request, signal }) => {
 						const write = (target: Parameters<typeof clipboardCommand>[3]) =>
 							clipboardCommand(
@@ -72,13 +74,13 @@ export const clipboardCommands = commandGroup(
 			},
 		}),
 		copy: parsedPageCommand({
+			access: "exclusive",
 			behavior: readPage,
 			description: t("help.clipboard.copySelectedTextInCurrentDocument"),
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
-					exclusive: true,
 					run: ({ clipboard, target, request, signal }) =>
 						clipboardCommand(clipboard, { action: "copy" }, origin, target, {
 							signal,
@@ -88,17 +90,19 @@ export const clipboardCommands = commandGroup(
 			},
 		}),
 		paste: parsedPageCommand({
+			access: "exclusive",
 			behavior: inputAction("keyboard"),
 			description: t("help.clipboard.sendPasteEventAndInsertClipboard"),
 			options: clipboardOptions,
 			plan: ({ options }) => {
 				const origin = prepareClipboardOrigin(options);
 				return {
-					exclusive: true,
 					run: ({ clipboard, target, request, signal }) =>
 						clipboardCommand(clipboard, { action: "paste" }, origin, target, {
 							signal,
-							json: request.json,
+							get json() {
+								return request.json;
+							},
 						}),
 				};
 			},

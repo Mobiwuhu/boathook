@@ -60,7 +60,7 @@ type RegisteredPage = {
 type CloseOptions = { reason?: string };
 type TabSelection = { tab?: string; snapshotId?: string };
 
-const tabGoneMessage = () => t("browser.tabs.noTabsFoundPleaseUseTab");
+const tabGoneMessage = () => t("browser.tabs.tabUnavailable");
 function tabGone(): CommandError {
 	return new CommandError("TAB_GONE", tabGoneMessage(), 2);
 }

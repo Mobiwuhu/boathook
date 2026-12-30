@@ -242,6 +242,7 @@ export const artifactsCommands = {
 		},
 		{
 			start: parsedSessionCommand({
+				target: "page",
 				description: t("help.artifacts.startRecordingSelectedTab"),
 				options: z.object({
 					size: z.string().optional(),

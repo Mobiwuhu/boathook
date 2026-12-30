@@ -719,12 +719,19 @@ export default definePlugin({
 					cmd: "click",
 					args: ["#save"],
 					json: true,
+					observe: true,
 					timeout: 70,
 				}),
 			]);
 			expect(blocked[2]).toMatchObject({
 				exitCode: 3,
-				report: { data: { action: { status: "not-started" } } },
+				report: {
+					kind: "action",
+					data: {
+						action: { status: "not-started" },
+						observation: { status: "skipped" },
+					},
+				},
 			});
 			for (const result of blocked)
 				expect(result).toMatchObject({ code: "COMMAND_NOT_STARTED" });

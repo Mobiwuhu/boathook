@@ -2,6 +2,7 @@ import { t } from "@boathook/i18n";
 import type { Locator, Page } from "playwright";
 import { z } from "zod";
 import { checkDriverDeadline, driverOptions } from "../browser/driver.ts";
+import { driverMousePosition } from "../browser/operations.ts";
 import { jsonResponse, type Response } from "../ipc/result.ts";
 import { MAX_TIMEOUT_MS } from "../runtime/timeout.ts";
 
@@ -81,17 +82,29 @@ export function clickInput(input: ClickInput) {
 	return { ...motion(input), button: input.button };
 }
 
-export function movePointer(
+export async function movePointer(
 	page: Page,
 	args: z.infer<typeof moveArgs>,
 	options: MotionInput,
 ): Promise<Response> {
 	const x = Number(args.x),
 		y = Number(args.y);
+	const { steps = 1 } = motion(options);
+	if (steps > 1) {
+		// A single driver call with steps keeps sending after cancellation.
+		// Use the same interpolation, returning to the page proxy at each point.
+		const from = driverMousePosition(page);
+		for (let step = 1; step < steps; step++) {
+			checkDriverDeadline();
+			await page.mouse.move(
+				from.x + (x - from.x) * (step / steps),
+				from.y + (y - from.y) * (step / steps),
+			);
+		}
+	}
 	checkDriverDeadline();
-	return page.mouse
-		.move(x, y, motion(options))
-		.then(() => jsonResponse({ moved: true, x, y }));
+	await page.mouse.move(x, y);
+	return jsonResponse({ moved: true, x, y });
 }
 
 export async function wheelPointer(

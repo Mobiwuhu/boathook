@@ -24,7 +24,7 @@ export async function executeBrowser(
 			command = name;
 		};
 		const call = BUILTIN_COMMANDS.has(cmd)
-			? commandCall([cmd, ...operands], undefined, onCommand)
+			? commandCall([cmd, ...operands], undefined, onCommand, parsed)
 			: undefined;
 		session = parsed.draft
 			? await requireTemplateLoginSession(parsed.draft)

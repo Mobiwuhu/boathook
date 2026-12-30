@@ -21,6 +21,7 @@ import {
 import type { PageDialogs, PendingDialog } from "./dialogs.ts";
 import { waitForInput } from "./input-holds.ts";
 import type { BrowserListeners } from "./listeners.ts";
+import { mousePosition } from "./patchright.ts";
 import {
 	type BrowserMethod,
 	type Callback,
@@ -324,6 +325,18 @@ export function driverScope() {
 	const operation = execution && requireExecution(execution).operation;
 	operation?.signal?.throwIfAborted();
 	return { deadline: operation?.deadline, signal: operation?.signal };
+}
+
+export function driverMousePosition(page: Page) {
+	const { owner, operation } = requireExecution(current.getStore());
+	const { resource, signal } = operation;
+	signal?.throwIfAborted();
+	if (!("mouse" in resource) || owner.expose(resource) !== page)
+		throw new CommandError(
+			"BROWSER_OPERATION_SCOPE",
+			t("browser.operations.browserOperationDoesNotOwnThis"),
+		);
+	return mousePosition(resource);
 }
 
 export class BrowserOperations {

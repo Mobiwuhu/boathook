@@ -132,9 +132,7 @@ function keyboardInput(method: "type" | "inserttext", description: string) {
 				args: { text },
 			},
 		}) => {
-			return handleKeyboard(page, method, text, {
-				json: request.json,
-			});
+			return handleKeyboard(page, method, text, request);
 		},
 	});
 }
@@ -382,7 +380,8 @@ export const inputCommands = {
 		behavior: { effect: "change", inputUse: "direct" },
 		args: locatorArgs,
 		options: locatorOptions,
-		run: ({ locator, target, json }) => handleFocus(locator, target, { json }),
+		run: ({ locator, target, request }) =>
+			handleFocus(locator, target, request),
 	}),
 	type: locatorCommand("type", {
 		description: t("help.input.appendTextAnElementOneCharacter"),
@@ -398,12 +397,17 @@ export const inputCommands = {
 				.optional()
 				.describe(t("help.input.millisecondsBetweenKeystrokes")),
 		}),
-		run: ({ tabPage, locator, json }, values, options) => {
-			return handleType(tabPage, locator, values.text, {
-				clear: options.clear,
-				delay: Number(options.delay ?? 0),
-				json,
-			});
+		run: ({ tabPage, locator, request }, values, options) => {
+			return handleType(
+				tabPage,
+				locator,
+				values.text,
+				{
+					clear: options.clear,
+					delay: Number(options.delay ?? 0),
+				},
+				request,
+			);
 		},
 	}),
 	keyboard: commandGroup(

@@ -5,8 +5,9 @@ import {
 	parseCommandInput,
 } from "@boathook/plugin-sdk";
 import { z } from "zod";
+import { commandFlags, commandHelp } from "../../apps/cli/src/cli/discovery.ts";
 import { local } from "../../apps/cli/src/cli/local.ts";
-import { commandCall } from "../../apps/cli/src/cli/operands.ts";
+import { commandCall, readOperands } from "../../apps/cli/src/cli/operands.ts";
 import {
 	commandOperands,
 	timingsForCommand,
@@ -14,8 +15,104 @@ import {
 import {
 	commandDescriptions,
 	commandLeaves,
+	describe,
 	selectBuiltinCommand,
 } from "../../packages/core/src/commands/catalog.ts";
+import {
+	parsedContextCommand,
+	parsedPageCommand,
+} from "../../packages/core/src/commands/definitions/definition.ts";
+import { jsonResponse } from "../../packages/core/src/ipc/result.ts";
+
+test("defaulted selectors keep terminal validation, scheduling and the handler on the same target", () => {
+	const options = z.object({ allPages: z.boolean().default(true) });
+	const change = parsedContextCommand({
+		description: "Apply to every tab by default",
+		options,
+		target: { field: "allPages", present: "session", absent: "page" },
+		run: ({ input }) => jsonResponse(input.options.allPages),
+	});
+	const contract = describe("example", change);
+	const selected = { tab: "edit" };
+	expect(commandFlags(contract, selected)).toEqual(["--no-all-pages"]);
+	expect(commandFlags(contract, {})).toEqual(["--all-pages", "--no-all-pages"]);
+	expect(() => readOperands(contract, [], selected)).toThrow();
+	expect(() => readOperands(contract, ["--all-pages"], selected)).toThrow();
+	expect(readOperands(contract, ["--no-all-pages"], selected).input).toEqual({
+		allPages: false,
+	});
+	const page = parsedPageCommand({
+		description: "Take exclusive access by default",
+		behavior: { effect: "change" },
+		access: { field: "allPages", present: "exclusive" },
+		options,
+		run: () => jsonResponse(true),
+	});
+	const pageContract = describe("example", page);
+	expect(commandFlags(pageContract, selected)).toEqual([
+		"--all-pages",
+		"--no-all-pages",
+	]);
+	expect(commandHelp(pageContract)).toMatch(/default|默认/);
+	for (const flags of [{}, { allPages: true }, { allPages: false }]) {
+		const fields = { args: {}, options: flags };
+		const exclusive = flags.allPages !== false;
+		expect(change.prepare("example", fields)).toMatchObject({
+			ok: true,
+			target: exclusive ? "session" : "page",
+		});
+		expect(page.prepare("example", fields)).toMatchObject({
+			ok: true,
+			access: exclusive ? "exclusive" : undefined,
+		});
+	}
+});
+
+test("a declared negative name keeps its meaning when completing a default-on selector", () => {
+	const command = parsedContextCommand({
+		description: "Choose all tabs or one tab",
+		options: z.object({
+			all: z.boolean().default(true),
+			noAll: z.boolean().optional(),
+		}),
+		target: { field: "all", present: "session", absent: "page" },
+		run: ({ input }) => jsonResponse(input.options),
+	});
+	const contract = describe("example", command);
+	const selected = { tab: "edit" };
+	expect(commandFlags(contract, selected)).toEqual(["--no-all", "--all=false"]);
+	expect(() => readOperands(contract, ["--no-all"], selected)).toThrow();
+	expect(
+		readOperands(contract, ["--all=false", "--no-all"], selected).input,
+	).toEqual({
+		all: false,
+		noAll: true,
+	});
+});
+
+test("a planned context operation gets exclusive admission without a second flag rule", () => {
+	const command = parsedPageCommand({
+		description: "Run on a page or use the whole context",
+		behavior: { effect: "evaluate" },
+		options: z.object({ script: z.boolean().optional() }),
+		access: { field: "script", present: "context" },
+		run: () => jsonResponse(true),
+	});
+	expect(describe("example", command)).toMatchObject({
+		scope: "page",
+		sessionWhen: "script",
+	});
+	for (const script of [false, true]) {
+		const prepared = command.prepare("example", {
+			args: {},
+			options: { script },
+		});
+		expect(prepared).toMatchObject({
+			ok: true,
+			access: script ? "context" : undefined,
+		});
+	}
+});
 
 test("new groups use complete paths and stop matching at a leaf", async () => {
 	const action = local("profile nested list", {
@@ -310,11 +407,34 @@ test("every published browser path has a unique callable leaf", () => {
 			expect(selected?.definition?.keepsSnapshot).toBeUndefined();
 			expect(leaf.usage.includes("--observe")).toBe(
 				behavior?.effect === "change" ||
+					behavior?.effect === "evaluate" ||
 					behavior?.effect === "activate" ||
 					behavior?.effect === "wait",
 			);
 		}
-		expect(scope === "query" ? "inspect" : scope).toBe(leaf.scope);
+		const owner = selected?.definition;
+		if (typeof owner?.access === "object") {
+			expect(leaf.scope).toBe("page");
+			expect(leaf.sessionWhen).toBe(owner.access.field);
+			expect([
+				...Object.keys(leaf.schema.args.properties),
+				...Object.keys(leaf.schema.options.properties).map((name) =>
+					name.replace(/^--/, ""),
+				),
+			]).toContain(owner.access.field);
+		} else if (owner?.access) expect(leaf.scope).toBe("session");
+		else expect(leaf.scope).toBe(scope === "query" ? "inspect" : scope);
+		expect(leaf.target).toBeDefined();
+	}
+	for (const [name, scope] of [
+		["run-code", "session"],
+		["eval", "page"],
+	]) {
+		const script = commandDescriptions.find((leaf) => leaf.name === name);
+		expect(script).toMatchObject({ scope, target: "page" });
+		const forms = script?.usage.split("\n\n")[0].split("\n") ?? [];
+		expect(forms).toHaveLength(2);
+		for (const form of forms) expect(form).toStartWith("boathook [--observe]");
 	}
 	const network = commandDescriptions.find(({ name }) => name === "network");
 	expect(network?.flags).toEqual([]);

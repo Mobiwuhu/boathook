@@ -9,7 +9,7 @@ import { jsonResponse, type Response } from "../ipc/result.ts";
 export async function handleUpload(
 	page: DocumentRoot,
 	{ target, files: paths }: { target: string; files: string[] },
-	json = false,
+	request: { readonly json?: boolean } = {},
 ): Promise<Response> {
 	try {
 		const locator = await attachedTarget(page, target);
@@ -29,7 +29,7 @@ export async function handleUpload(
 				};
 		}
 		await locator.setInputFiles(paths, driverOptions());
-		if (json)
+		if (request.json)
 			return jsonResponse({
 				target,
 				directory,

@@ -4,10 +4,15 @@ import {
 	type Response,
 	SessionStopError,
 } from "@boathook/core/client";
+import { t } from "@boathook/i18n";
 import { CommandError, isCommandError } from "@boathook/plugin-sdk";
 
 function commandData(result: CommandSuccess): unknown {
 	return result.format === "json" ? result.data : { text: result.data };
+}
+
+function failureExitCode(code: number): number {
+	return Number.isInteger(code) && code > 0 && code <= 255 ? code : 1;
 }
 
 type OutputTarget = { json?: boolean; session?: string };
@@ -23,6 +28,7 @@ export async function writeCommandResponse(
 	if (response.ok) {
 		const line = formatResult(command, commandData(response), {
 			...target,
+			kind: response.kind,
 			attachments: response.attachments,
 			...(!target.json && { text: commandText(response) }),
 		});
@@ -38,7 +44,7 @@ export async function writeCommandResponse(
 		}
 	}
 	const error = new CommandError(
-		response.code ?? failureCode,
+		response.code || failureCode,
 		response.error,
 		response.exitCode ?? 1,
 	);
@@ -49,11 +55,12 @@ export async function writeCommandResponse(
 		// A structured receipt can describe a completed action without explaining
 		// a subsequent cleanup failure. Only text reports stand on their own.
 		if (response.report.format !== "json") {
-			process.exitCode = error.exitCode;
+			process.exitCode = failureExitCode(error.exitCode);
 			return false;
 		}
 	}
 	writeError(command, error, target.json, target.session, {
+		kind: response.report?.kind,
 		data: response.report && commandData(response.report),
 		details: response.details,
 		attachments: response.attachments,
@@ -64,11 +71,12 @@ export async function writeCommandResponse(
 function formatResult(
 	command: string,
 	data: unknown,
-	options: OutputTarget & OutputDetails,
+	options: OutputTarget & OutputDetails & { kind?: CommandSuccess["kind"] },
 ) {
 	const output = options.json
 		? JSON.stringify({
 				ok: true,
+				kind: options.kind ?? "result",
 				command,
 				session: options.session,
 				data,
@@ -92,18 +100,23 @@ export function writeError(
 	json?: boolean,
 	session?: string,
 	options?: OutputDetails & {
+		kind?: "action";
 		data?: unknown;
 		fieldErrors?: unknown;
 		details?: Record<string, unknown>;
 	},
 ): void {
-	const code = isCommandError(error) ? error.code : "COMMAND_FAILED";
-	const message = error instanceof Error ? error.message : String(error);
-	process.exitCode = isCommandError(error) ? error.exitCode : 1;
+	const failure = isCommandError(error) ? error : undefined;
+	const code = failure?.code || "COMMAND_FAILED";
+	const message =
+		(error instanceof Error ? error.message : String(error)) ||
+		t("cli.output.commandFailed", { command });
+	process.exitCode = failureExitCode(failure?.exitCode ?? 1);
 	if (json) {
 		process.stdout.write(
 			/* i18n-technical: Emit the JSON error envelope */ `${JSON.stringify({
 				ok: false,
+				kind: options?.kind ?? "result",
 				command,
 				session,
 				data: error instanceof SessionStopError ? error.data : options?.data,

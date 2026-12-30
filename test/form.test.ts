@@ -121,6 +121,48 @@ test("JSON form receipts report field outcomes without exposing supplied values"
 	expect(fill).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+	true,
+	false,
+])("a dialog transfers the entire form to the final recipient (json=%s)", async (json) => {
+	const { context, request, fill, setChecked } = formContext(
+		{ name: "Code", role: "textbox" },
+		{ name: "One", role: "checkbox" },
+		{ name: "Next", role: "textbox" },
+	);
+	request.json = !json;
+	setChecked.mockImplementation(async (value) => {
+		request.json = json;
+		return value;
+	});
+	const action = prepare([
+		"--data",
+		JSON.stringify({ Code: "private", One: true, Next: "secret" }),
+	]);
+	if (!action.ok) throw Error(action.error);
+	const response = await action.run(context);
+	expect(fill).toHaveBeenCalledTimes(2);
+	expect(setChecked).toHaveBeenCalledTimes(1);
+	expect(JSON.stringify(response)).not.toMatch(/private|secret/);
+	if (json)
+		expect(response).toMatchObject({
+			ok: true,
+			format: "json",
+			data: {
+				filled: [
+					{ key: "Code", result: { requestedLength: 7 } },
+					{ key: "One", result: { checked: true, changed: true } },
+					{ key: "Next", result: { requestedLength: 6 } },
+				],
+			},
+		});
+	else
+		expect(response).toEqual({
+			ok: true,
+			data: "Filled 3 fields:\n  ✓ Code: Filled\n  ✓ One: true\n  ✓ Next: Filled",
+		});
+});
+
 test("form resolves accessible names, labels and placeholders using the element actions", async () => {
 	const { context, fill, setChecked } = formContext(
 		{ name: "Code", role: "textbox" },
