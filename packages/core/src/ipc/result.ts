@@ -1,16 +1,21 @@
 import {
 	CommandError,
 	type CommandFailure,
-	type CommandSuccess,
 	type JsonSuccess,
 	pluginError,
+	type CommandSuccess as SdkSuccess,
 } from "@boathook/plugin-sdk";
 
-export type { CommandSuccess } from "@boathook/plugin-sdk";
+// Only the daemon can mark an action or hand off a live dialog. Ordinary
+// command data, including plugin and script values, has no such authority.
+export type CommandReport = SdkSuccess & { kind?: "action" };
+export type CommandSuccess =
+	| CommandReport
+	| (JsonSuccess & { kind: "waitingForDialog" });
 export type Response =
 	| CommandSuccess
 	| (CommandFailure & {
-			report?: CommandSuccess;
+			report?: CommandReport;
 			details?: Record<string, unknown>;
 	  });
 

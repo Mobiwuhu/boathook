@@ -147,8 +147,11 @@ export class InputHolds {
 		private readonly ordered: <T>(run: () => T) => T,
 	) {}
 
-	assertIdle() {
+	assertIdle(isBusy?: (tabId: string) => boolean) {
 		if (!this.leases.size) return;
+		// An earlier command on the same tab may still release its hold.
+		if (isBusy && this.leases.values().every(({ tabId }) => isBusy(tabId)))
+			return;
 		const now = Date.now();
 		const holds = Array.from(this.leases.values(), (lease) =>
 			describeHold(lease, now),
@@ -176,6 +179,7 @@ export class InputHolds {
 	assertAvailable(page: Page, owner: string | undefined) {
 		const lease = this.conflict(page, owner);
 		if (lease) throw busy(lease);
+		if (owner && !this.leases.has(page)) throw noHold();
 	}
 
 	assertCompatible(page: Page, use: InputUse | undefined) {

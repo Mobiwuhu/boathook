@@ -11,6 +11,7 @@ import { handleFill } from "../packages/core/src/commands/fill.ts";
 import { resolveElementTarget } from "../packages/core/src/commands/locator-actions.ts";
 import { handlePress } from "../packages/core/src/commands/press.ts";
 import { chooseOptions } from "../packages/core/src/commands/select.ts";
+import { jsonResponse } from "../packages/core/src/ipc/result.ts";
 import { prepareCli } from "./support/commands.ts";
 import { assignRefs } from "./support/refs.ts";
 
@@ -188,7 +189,7 @@ describe("fill receipts", () => {
 		const response = await handleFill(
 			{ elementHandle: async () => node } as never,
 			value,
-			true,
+			(data) => jsonResponse(data),
 		);
 		expect(node.fill).toHaveBeenCalledTimes(1);
 		expect(node.fill).toHaveBeenCalledWith(value, { timeout: 30_000 });
@@ -210,7 +211,7 @@ describe("fill receipts", () => {
 		const response = await handleFill(
 			{ elementHandle: async () => node } as never,
 			"sensitive",
-			true,
+			(data) => jsonResponse(data),
 		);
 		expect(node.fill).toHaveBeenCalledTimes(1);
 		expect(node.dispose).toHaveBeenCalledTimes(1);

@@ -32,7 +32,7 @@ export async function run(argv: string[]): Promise<void> {
 		const daemonCommand = BUILTIN_COMMANDS.has(cmd);
 		const discovery = cmd === "--llms" || cmd === "--llms-full";
 		if (discovery || help) {
-			const { commandHelp, describeCommands, helpFor } =
+			const { commandHelp, describeCommands, helpFor, flattenCommands } =
 				require("./cli/discovery.ts") as typeof import("./cli/discovery.ts");
 			command = discovery ? cmd : "help";
 			const pluginHelp = help && (cmd === "help" ? args[0] : cmd) === "plugin";
@@ -51,7 +51,12 @@ export async function run(argv: string[]): Promise<void> {
 				);
 			const text =
 				name || cmd === "--llms-full"
-					? matches.map(commandHelp).join("\n\n")
+					? (cmd === "--llms-full" && !name
+							? flattenCommands(matches, true)
+							: matches
+						)
+							.map(commandHelp)
+							.join("\n\n")
 					: [
 							t("cli.command.globalOptionsCommand"),
 							t("cli.command.globalOptionsBeforeCommand", {

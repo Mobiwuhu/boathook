@@ -100,9 +100,11 @@ function mockPage() {
 test("scroll selects one surface and returns the measured result", async () => {
 	const { page, locator, evaluate, movement } = mockPage();
 	const operation = parseScroll("right", "90", "#pane");
-	expect(
-		await handleScroll(page, operation, { selector: "#pane", json: true }),
-	).toEqual({ ok: true, format: "json", data: movement });
+	expect(await handleScroll(page, operation, { json: true }, "#pane")).toEqual({
+		ok: true,
+		format: "json",
+		data: movement,
+	});
 	expect(locator.mock.calls).toEqual([["#pane"]]);
 	expect(evaluate.mock.calls[0]?.[1]).toEqual({
 		operation,

@@ -13,6 +13,7 @@ import { commandOperands } from "../commands/call.ts";
 import { selectBuiltinCommand } from "../commands/catalog.ts";
 import type {
 	ExecutionPlan,
+	PageAccess,
 	PageBehavior,
 	PageInvocation,
 	SessionInvocation,
@@ -25,6 +26,7 @@ import {
 import { answerDialog, dialogStatus } from "../commands/dialog.ts";
 import { runScript } from "../commands/script.ts";
 import { listTabs } from "../commands/tab.ts";
+import { defaultTarget, targetError } from "../commands/target.ts";
 import { createTraceRecorder } from "../commands/trace.ts";
 import { createVideoState } from "../commands/video.ts";
 import {
@@ -53,10 +55,10 @@ type CommandExecution = Budget & {
 };
 export type RunCommand = (execution: CommandExecution) => Promise<Response>;
 type CommandPlan =
-	| (Scheduled<RunCommand> & { action?: ActionProgress } & Pick<
-				ExecutionPlan,
-				"inspection" | "allowHeldInput"
-			>)
+	| (Scheduled<RunCommand> & {
+			action?: ActionProgress;
+			guardTab?: string;
+	  } & Pick<ExecutionPlan, "inspection" | "allowHeldInput">)
 	| { response: Response | Promise<Response> };
 
 function unsupportedStep(): CommandPlan {
@@ -228,27 +230,36 @@ export function createSessionCommands(
 		definition: PageBehavior,
 		run: (page: PageInvocation) => Response | Promise<Response>,
 		action: ActionProgress,
+		access?: PageAccess,
 	): Promise<Response> {
 		const page = tabs.page(tab);
+		const contextAccess = access === "context";
 		holds.assertCompatible(page, definition.inputUse);
-		const activity =
-			request.observe && observable(definition)
-				? new PageActivity(tab.diagnostics)
-				: undefined;
+		const activity = action.observeRequested
+			? new PageActivity(tab.diagnostics)
+			: undefined;
 		// A write retires its guard before observation. Keep the admitted base ID
 		// for this page only, never for a followed popup.
 		const baseId = tab.identity.refs.snapshotId;
 		action.bind(tab.identity.id, activity);
+		// A dialog can transfer the reply while Chrome is handling the input.
+		// Keep a live format for both the command and its single observation.
+		const output = {
+			...request,
+			get json() {
+				return action.receiver?.json ?? request.json;
+			},
+		};
 		try {
 			let recovery: CommandError | undefined;
 			const invoke = () =>
 				browser.run(
-					page,
+					contextAccess ? context : page,
 					execution,
 					(signal) =>
 						usePage(
 							tab,
-							request,
+							output,
 							{ ...execution, signal },
 							definition.effect === "read",
 							async (invocation) => {
@@ -274,7 +285,10 @@ export function createSessionCommands(
 								return result.value;
 							},
 						),
-					(pending) => execution.noticeDialog?.(tab.identity.id, pending),
+					contextAccess
+						? undefined
+						: (pending) =>
+								execution.noticeDialog?.(tab.identity.id, pending, action),
 				);
 			const { value, opened, followed } =
 				definition.effect === "activate"
@@ -303,6 +317,7 @@ export function createSessionCommands(
 						t("daemon.commands.actionCompletedDoNotRepeatIt") +
 						recovery.message,
 					report: completedAction(value, true, {
+						actionId: action.receiver?.actionId,
 						tabId: tab.identity.id,
 						observation: activity && {
 							tabId: tab.identity.id,
@@ -314,7 +329,9 @@ export function createSessionCommands(
 					}),
 				};
 			}
-			if (!value.ok || (!opened && !activity)) return value;
+			const receiver = action.receiver;
+			if (!value.ok || (!opened && !activity && !receiver)) return value;
+			const json = !!output.json;
 			const target = followed ?? tab;
 			const observed =
 				activity &&
@@ -328,7 +345,7 @@ export function createSessionCommands(
 					browser.run(tabs.page(target), observation, (current) =>
 						usePage(
 							target,
-							{ ...request, snapshotId: undefined },
+							{ ...request, json, snapshotId: undefined },
 							{ ...observation, signal: current },
 							true,
 							(invocation) =>
@@ -336,10 +353,11 @@ export function createSessionCommands(
 						),
 					),
 				));
-			return completedAction(value, !!request.json, {
+			return completedAction(value, json, {
+				actionId: receiver?.actionId,
 				tabId: tab.identity.id,
 				openedTabIds: opened?.openedTabIds,
-				activeTabId: tabs.find()?.identity.id,
+				activeTabId: opened || activity ? tabs.find()?.identity.id : undefined,
 				observation,
 			});
 		} finally {
@@ -476,20 +494,44 @@ export function createSessionCommands(
 			return { response: jsonResponse(plugins.manifests) };
 		if (request.cmd === runtimeConfigCommand && plugins)
 			return { response: plugins.inspectConfiguration(request.args[0]) };
+		const unsupported = (flag: string) => ({
+			response: invalidArguments(
+				t("daemon.commands.unsupportedOption", { flag, path }),
+			),
+		});
+		const plugin = definition
+			? undefined
+			: plugins?.prepare(request.cmd, request.args);
+		const scope = definition?.scope ?? plugin?.scope;
 		// An action can fail while pinning a name or later at admission. Use
 		// the actual prepared behavior for both, including mixed read/write verbs.
 		const pagePlan =
 			definition?.scope === "page"
-				? definition.prepare(path, fields, request)
+				? definition.prepare(path, fields)
 				: undefined;
 		if (pagePlan && !pagePlan.ok) return { response: pagePlan };
-		const action = new ActionProgress();
+		const sessionPlan =
+			definition?.scope === "session"
+				? definition.prepare(path, fields)
+				: undefined;
+		if (sessionPlan && !sessionPlan.ok) return { response: sessionPlan };
+		const target =
+			sessionPlan?.target ??
+			(pagePlan && "target" in pagePlan ? pagePlan.target : undefined) ??
+			(scope && defaultTarget(scope));
+		const error = target && targetError(path, target, request);
+		if (error) return { response: invalidArguments(error) };
+		const behavior =
+			pagePlan && !("dialog" in pagePlan)
+				? pagePlan.behavior
+				: definition?.behavior;
+		const observed = !!request.observe && observable(behavior);
+		const action = new ActionProgress(observed);
 		const report =
 			request.json &&
-			pagePlan &&
-			!("dialog" in pagePlan) &&
-			observable(pagePlan.behavior) &&
-			(pagePlan.behavior?.effect !== "wait" || request.observe)
+			(observed ||
+				behavior?.effect === "change" ||
+				behavior?.effect === "activate")
 				? action
 				: undefined;
 		let pinned: Request;
@@ -499,8 +541,14 @@ export function createSessionCommands(
 			if (!report) throw error;
 			return { response: report.receipt(errorResponse(error)) };
 		}
+		if (definition?.scope === "query" || definition?.scope === "inspect") {
+			if (pinned.inputHold) return unsupported("--input-hold");
+			// Inventory remains session-wide. Check an explicit tab without
+			// borrowing the page or waiting for the renderer.
+			if (pinned.tab) resolveTab(pinned);
+		}
 		if (definition?.scope === "query") {
-			const prepared = definition.prepare(path, fields, request);
+			const prepared = definition.prepare(path, fields);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -513,7 +561,7 @@ export function createSessionCommands(
 			};
 		}
 		if (definition?.scope === "inspect") {
-			const prepared = definition.prepare(path, fields, request);
+			const prepared = definition.prepare(path, fields);
 			return {
 				response: prepared.ok
 					? prepared.run({
@@ -523,29 +571,31 @@ export function createSessionCommands(
 					: prepared,
 			};
 		}
-		if (definition?.scope === "session") {
-			const prepared = definition.prepare(path, fields, request);
-			if (!prepared.ok) return { response: prepared };
+		if (sessionPlan && definition) {
+			const prepared = sessionPlan;
 			if ("read" in prepared)
 				return onTab(
 					pinned,
 					(tab) => (execution) =>
 						runPage(tab, pinned, execution, readPage, prepared.read, action),
 				);
-			if (request.step && !prepared.actionTarget) return unsupportedStep();
+			const annotate = prepared.annotate ?? definition.annotate;
+			if (request.step && !annotate) return unsupportedStep();
 			return {
+				guardTab: target === "inventory" ? pinned.tab : undefined,
 				inspection: prepared.inspection,
 				allowHeldInput: prepared.allowHeldInput,
 				run: async (execution) => {
-					const target = prepared.actionTarget;
 					const tab =
-						target === "page" ? resolveTab({ tab: pinned.tab }) : undefined;
+						target === "page" || target === "required"
+							? resolveTab({ tab: pinned.tab })
+							: undefined;
 					const invocation = sessionInvocation(
 						tab ? { ...pinned, tab: tab.identity.id } : pinned,
 						execution,
 						!!definition.keepsSnapshot,
 					);
-					if (!target) return prepared.run(invocation);
+					if (!annotate) return prepared.run(invocation);
 					const confirm = beginAction(
 						execution,
 						action,
@@ -559,7 +609,10 @@ export function createSessionCommands(
 			if ("dialog" in pagePlan) {
 				if (request.step) return unsupportedStep();
 				const { dialog } = pagePlan;
-				if (dialog.action === "status" && dialog.actionId !== undefined)
+				if (dialog.action === "status" && pinned.inputHold)
+					return unsupported("--input-hold");
+				if (dialog.action === "status" && dialog.actionId !== undefined) {
+					if (pinned.snapshotId) return unsupported("--snapshot-id");
 					return {
 						response: replies.status(
 							dialog.actionId,
@@ -567,6 +620,7 @@ export function createSessionCommands(
 							!!pinned.json,
 						),
 					};
+				}
 				const tab = resolveTab(pinned);
 				const pending = tab.dialogs.pending;
 				if (dialog.action === "status")
@@ -591,7 +645,8 @@ export function createSessionCommands(
 					dialog.dialogId !== undefined &&
 					pending?.waiting &&
 					replies.actionId(pending) !== undefined;
-				if (!delegated) holds.assertAvailable(tabs.page(tab), pinned.inputHold);
+				if (!delegated || pinned.inputHold)
+					holds.assertAvailable(tabs.page(tab), pinned.inputHold);
 				// Reply to this exact dialog. It may outlive the command that opened it.
 				return {
 					response: replies.answer(pending, !!pinned.json, () =>
@@ -609,9 +664,13 @@ export function createSessionCommands(
 						pagePlan.behavior,
 						pagePlan.run,
 						action,
+						pagePlan.access,
 					);
-			const scheduled: Scheduled<RunCommand> = pagePlan.exclusive
-				? { run: (execution) => bind(resolveTab(pinned))(execution) }
+			const scheduled: Scheduled<RunCommand> = pagePlan.access
+				? {
+						run: (execution) =>
+							bind(resolveTab({ tab: pinned.tab }))(execution),
+					}
 				: onTab(pinned, bind);
 			return {
 				...scheduled,
@@ -620,7 +679,6 @@ export function createSessionCommands(
 				allowHeldInput: pagePlan.allowHeldInput,
 			};
 		}
-		const plugin = plugins?.prepare(pinned.cmd, pinned.args);
 		if (!plugin)
 			return {
 				response: {
@@ -628,8 +686,11 @@ export function createSessionCommands(
 					error: t("daemon.commands.unknownCommand", { cmd: pinned.cmd }),
 				},
 			};
+		if (pinned.inputHold) return unsupported("--input-hold");
+		if (pinned.observe) return unsupported("--observe");
 		if (plugin.scope === "inspect")
 			return {
+				guardTab: pinned.tab,
 				inspection: true,
 				allowHeldInput: true,
 				run: async (execution) => plugin.run({ request: pinned, ...execution }),
@@ -685,6 +746,10 @@ export function createSessionCommands(
 		const prepared = prepare(request);
 		if ("response" in prepared) return prepared;
 		if (request.step && prepared.inspection) return unsupportedStep();
+		if ("run" in prepared && request.inputHold)
+			return {
+				response: invalidArguments(t("daemon.commands.anInputHoldIdCanTarget")),
+			};
 		const admit =
 			(run: RunCommand, tabId?: string): RunCommand =>
 			async (execution) => {
@@ -709,12 +774,7 @@ export function createSessionCommands(
 						(signal) => scoped({ ...execution, signal }),
 					);
 				}
-				if (request.inputHold)
-					throw new CommandError(
-						"INVALID_ARGUMENTS",
-						t("daemon.commands.anInputHoldIdCanTarget"),
-						2,
-					);
+				if (prepared.guardTab) resolveTab({ tab: prepared.guardTab });
 				if (!prepared.allowHeldInput) holds.assertIdle();
 				return scoped(execution);
 			};
@@ -723,7 +783,13 @@ export function createSessionCommands(
 					...prepared,
 					bind: (id) => admit(prepared.bind(id), id),
 				}
-			: { ...prepared, run: admit(prepared.run) };
+			: {
+					...prepared,
+					check: prepared.allowHeldInput
+						? undefined
+						: (isBusy) => holds.assertIdle(isBusy),
+					run: admit(prepared.run),
+				};
 	}
 
 	function requirePlugin(id: string | undefined) {

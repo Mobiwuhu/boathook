@@ -6,7 +6,7 @@ import { jsonResponse, type Response } from "../ipc/result.ts";
 export async function navigateHistory(
 	page: Page,
 	direction: "back" | "forward",
-	json = false,
+	request: { readonly json?: boolean } = {},
 ): Promise<Response> {
 	try {
 		const { currentIndex, entries } = await withCDPSession(page, (cdp) =>
@@ -42,7 +42,7 @@ export async function navigateHistory(
 				);
 		});
 		const title = await page.title();
-		return json
+		return request.json
 			? jsonResponse({ title, url: page.url() })
 			: { ok: true, data: title };
 	} catch (error) {

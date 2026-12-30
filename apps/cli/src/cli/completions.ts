@@ -1,4 +1,5 @@
 import { requireTemplateLoginSession } from "@boathook/core";
+import { targetError } from "@boathook/core/client";
 import { text } from "@optique/core/message";
 import type { Suggestion } from "@optique/core/parser";
 import {
@@ -26,21 +27,49 @@ function node(): CompletionNode {
 	return { flags: [], children: new Map() };
 }
 
-function completionTree(descriptions: CommandDescription[]) {
+function completionTree(
+	descriptions: CommandDescription[],
+	options: ReturnType<typeof parseInvocation>["options"],
+) {
 	const root = node();
 	root.flags = globalFlags;
+	const groups = new Map<string, CommandDescription>();
 	for (const command of flattenCommands(descriptions)) {
+		if (command.actions) {
+			groups.set(command.name, command);
+			continue;
+		}
+		const target = command.target;
+		if (
+			!target &&
+			(options.tab ||
+				options.snapshotId ||
+				options.step ||
+				options.observe ||
+				options.inputHold)
+		)
+			continue;
+		if (
+			(options.tab || options.snapshotId) &&
+			typeof target === "string" &&
+			targetError(command.name, target, options)
+		)
+			continue;
+		let path = "";
 		let parent = root;
 		for (const name of command.name.split(" ")) {
+			path = path ? `${path} ${name}` : name;
 			let child = parent.children.get(name);
 			if (!child) {
 				child = node();
+				const group = groups.get(path);
+				if (group) child.description = group.description.replace(/\s+/g, " ");
 				parent.children.set(name, child);
 			}
 			parent = child;
 		}
 		parent.description = command.description.replace(/\s+/g, " ");
-		parent.flags = commandFlags(command);
+		parent.flags = commandFlags(command, options);
 		const firstArgument = Object.values(
 			command.schema?.args?.properties ?? {},
 		)[0];
@@ -48,13 +77,6 @@ function completionTree(descriptions: CommandDescription[]) {
 			parent.firstArgumentValues = firstArgument.enum?.filter(
 				(value): value is string => typeof value === "string",
 			);
-		for (const subcommand of command.subcommands ?? []) {
-			if (!parent.children.has(subcommand))
-				parent.children.set(subcommand, {
-					...node(),
-					flags: commandFlags(command.actions?.[subcommand] ?? command),
-				});
-		}
 	}
 	return root;
 }
@@ -81,7 +103,7 @@ export async function completeFromShell(argv: string[]): Promise<boolean> {
 		timeout: 150,
 		useInstalledOnError: true,
 	});
-	let active = completionTree(commands);
+	let active = completionTree(commands, target);
 	let matched = 0;
 	for (const token of path) {
 		const child = active.children.get(token);

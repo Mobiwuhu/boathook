@@ -65,7 +65,7 @@ async function pressKey(keyboard: PressKeyboard, chord: string) {
 export async function handlePress(
 	keyboard: PressKeyboard,
 	keys: readonly string[],
-	json = false,
+	request: { readonly json?: boolean } = {},
 ): Promise<Response> {
 	if (keys.length === 0) {
 		return {
@@ -79,7 +79,7 @@ export async function handlePress(
 			await pressKey(keyboard, key);
 		}
 
-		if (json) return jsonResponse({ pressed: keys });
+		if (request.json) return jsonResponse({ pressed: keys });
 		const result = `Pressed ${keys.join(", ")}`;
 		return { ok: true, data: result };
 	} catch (err) {

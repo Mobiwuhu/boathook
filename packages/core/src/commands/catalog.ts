@@ -11,6 +11,7 @@ import { diagnosticsCommands } from "./definitions/diagnostics.ts";
 import { pageCommands } from "./definitions/page.ts";
 import { sessionCommands } from "./definitions/session.ts";
 import { workflowsCommands } from "./definitions/workflows.ts";
+import { defaultTarget, enabledByDefault, type TargetRule } from "./target.ts";
 
 const resources = [
 	pageCommands,
@@ -95,6 +96,8 @@ export type CommandDescription = {
 	description: string;
 	usage: string;
 	scope?: "session" | "page" | "inspect";
+	target?: TargetRule;
+	sessionWhen?: string;
 	syntax?: BuiltinCommand["syntax"];
 	flags: string[];
 	subcommands?: readonly string[];
@@ -102,7 +105,20 @@ export type CommandDescription = {
 	schema: ReturnType<typeof commandSchema>;
 };
 
-function describe(name: string, command: CatalogEntry): CommandDescription {
+// The compiled CLI can check a conditional target without importing the handler.
+// The daemon always resolves it from the actual validated command input.
+function describeTarget(command: BuiltinCommand): TargetRule {
+	const rule = command.target ?? defaultTarget(command.scope);
+	if (typeof rule === "string") return rule;
+	return enabledByDefault(inputSchema(command), rule.field)
+		? { ...rule, enabledByDefault: true }
+		: rule;
+}
+
+export function describe(
+	name: string,
+	command: CatalogEntry,
+): CommandDescription {
 	const common = {
 		name,
 		description: command.description,
@@ -115,7 +131,17 @@ function describe(name: string, command: CatalogEntry): CommandDescription {
 		return {
 			...common,
 			// Published queries and inventory are both read-only in discovery.
-			scope: command.scope === "query" ? "inspect" : command.scope,
+			sessionWhen:
+				typeof command.access === "object" ? command.access.field : undefined,
+			scope:
+				typeof command.access === "object"
+					? "page"
+					: command.access
+						? "session"
+						: command.scope === "query"
+							? "inspect"
+							: command.scope,
+			target: describeTarget(command),
 		};
 	return {
 		...common,

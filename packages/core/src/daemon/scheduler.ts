@@ -13,7 +13,7 @@ type ActiveRequest = {
 };
 
 export type Scheduled<Run> =
-	| { run: Run }
+	| { run: Run; check?: (isBusy: (tab: string) => boolean) => void }
 	| { select: () => string; bind: (tabId: string) => Run };
 
 type PendingRequest<Run> = {
@@ -31,6 +31,8 @@ export class CommandScheduler<Run> {
 	private readonly pending = new Set<PendingRequest<Run>>();
 	private readonly active = new Map<string | undefined, ActiveRequest>();
 	private readonly borrowed = new Set<string>();
+	private readonly isBusy = (tab: string) =>
+		this.active.has(tab) || this.borrowed.has(tab);
 	constructor(
 		private readonly startWork: (
 			run: Run,
@@ -133,15 +135,17 @@ export class CommandScheduler<Run> {
 				request.result.resolve(false);
 				continue;
 			}
-			// An exclusive request also blocks selector resolution for later work.
 			const { work } = request;
-			if ("run" in work) {
-				if (this.active.size === 0) this.start(request, work.run);
-				break;
-			}
 			try {
+				if ("run" in work) {
+					// Only a valid barrier can block later selectors. Earlier page
+					// work may have changed its preconditions since the last pass.
+					if (!this.busy) this.start(request, work.run);
+					else if (work.check) request.scope(work.check, this.isBusy);
+					break;
+				}
 				const tab = request.scope(work.select);
-				if (!this.active.has(tab) && !this.borrowed.has(tab))
+				if (!this.isBusy(tab))
 					this.start(request, request.scope(work.bind, tab), tab);
 			} catch (error) {
 				this.dequeue(request);

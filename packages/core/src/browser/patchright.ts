@@ -1,5 +1,5 @@
 import { t } from "@boathook/i18n";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 
 // Load only when a script or interception needs this private entry point.
 export function coreBundle(): {
@@ -28,6 +28,18 @@ export function localConnection(owner: object) {
 	)._connection;
 	assertDriver(typeof connection?.toImpl === "function");
 	return connection;
+}
+
+// Patchright 1.66 keeps the pointer on the server Page, shared by locator,
+// script and direct mouse calls. The client Mouse has no position getter.
+export function mousePosition(page: Page) {
+	const impl = localConnection(page).toImpl(page) as {
+		mouse?: { _currentPoint?(): { x: number; y: number } };
+	};
+	assertDriver(typeof impl?.mouse?._currentPoint === "function");
+	const point = impl.mouse._currentPoint();
+	assertDriver(Number.isFinite(point?.x) && Number.isFinite(point?.y));
+	return point;
 }
 
 // Each connection owns a live table. The same GUID can exist in multiple tables.

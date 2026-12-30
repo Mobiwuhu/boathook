@@ -6,6 +6,8 @@ import {
 	type PluginManifest,
 	schemaFields,
 	suppliedByOption,
+	targetError,
+	targetFor,
 	unknownFlagsError,
 } from "@boathook/core/client";
 import { t } from "@boathook/i18n";
@@ -123,12 +125,7 @@ export function readHelpPath(argv: string[]) {
 	return parsed.value.path;
 }
 
-export function readOperands(contract: CommandContract, argv: string[]) {
-	const { name, syntax, schema } = contract;
-	const tail = argv.indexOf("--");
-	if (tail !== -1 && syntax !== "delimited")
-		return invalid(t("commands.call.unexpectedSeparator"));
-
+export function optionSpellings(contract: CommandContract) {
 	const flags = Map.groupBy(flagsOf(contract), ({ name }) => name);
 	const entries = [...flags.values()].map((group) => {
 		const field = group[0] as Flag;
@@ -139,7 +136,7 @@ export function readOperands(contract: CommandContract, argv: string[]) {
 		return { field, positive: [...names] };
 	});
 	const known = new Set(entries.flatMap(({ positive }) => positive));
-	const parsers = entries.map(({ field, positive }) => {
+	const options = entries.map(({ field, positive }) => {
 		// Prefer the long spelling over a short alias. Declared names win.
 		const long = positive.find((key) => key.startsWith("--"));
 		const negation = long?.replace(/^--/, "--no-");
@@ -148,8 +145,26 @@ export function readOperands(contract: CommandContract, argv: string[]) {
 				? negation
 				: undefined;
 		if (negative) known.add(negative);
-		return [field.name, terminalOption(field, positive, negative)] as const;
+		return { field, positive, negative };
 	});
+	return { options, known };
+}
+
+export function readOperands(
+	contract: CommandContract,
+	argv: string[],
+	globals?: { tab?: string; snapshotId?: string },
+) {
+	const { name, syntax, schema } = contract;
+	const tail = argv.indexOf("--");
+	if (tail !== -1 && syntax !== "delimited")
+		return invalid(t("commands.call.unexpectedSeparator"));
+
+	const { options, known } = optionSpellings(contract);
+	const parsers = options.map(
+		({ field, positive, negative }) =>
+			[field.name, terminalOption(field, positive, negative)] as const,
+	);
 	const parser = object({
 		options: object(Object.fromEntries(parsers)),
 		operands: terminalArguments((word) => known.has(flagName(word))),
@@ -192,6 +207,14 @@ export function readOperands(contract: CommandContract, argv: string[]) {
 				name +
 				t("commands.call.usage"),
 		);
+	if (globals && contract.target) {
+		const reason = targetError(
+			name,
+			targetFor(contract.target, input),
+			globals,
+		);
+		if (reason) invalid(reason);
+	}
 	return { command: name, input };
 }
 
@@ -199,8 +222,9 @@ export function commandCall(
 	words: string[],
 	plugin?: PluginManifest,
 	onCommand?: (name: string) => void,
+	globals?: { tab?: string; snapshotId?: string },
 ) {
 	const { command, argv } = matchCommandContract(words, plugin);
 	onCommand?.(command.name);
-	return readOperands(command, argv);
+	return readOperands(command, argv, globals);
 }

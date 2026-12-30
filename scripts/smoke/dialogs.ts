@@ -6,18 +6,23 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 	sessions.add(name);
 	const scope = ["--session", name];
 	const cli = (...args: string[]) => run(...scope, ...args);
-	const data = async (...args: string[]) =>
-		JSON.parse(await run("--json", ...scope, ...args)).data;
+	const receipt = async (...args: string[]) =>
+		JSON.parse(await run("--json", ...scope, ...args));
+	const data = async (...args: string[]) => (await receipt(...args)).data;
 	const error = async (...args: string[]) => {
 		const result = await command(["--json", ...scope, ...args]);
 		assert.notEqual(result.code, 0, JSON.stringify({ args, ...result }));
 		return JSON.parse(result.out).error;
 	};
+	let saves = 0;
 	const fixture = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: (request) =>
-			new URL(request.url).pathname === "/next"
+		fetch(request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/save" && request.method === "POST")
+				return new Response(String(++saves));
+			return path === "/next"
 				? new Response(
 						// The AI snapshot requires a body. A late body can be read separately.
 						`<title>Next</title><button>Continue</button><script>const body=document.body;body.remove();setTimeout(()=>document.documentElement.append(body),4500)</script>`,
@@ -28,14 +33,18 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
         <button id="go" onclick="submitOnce()">Submit</button>
         <iframe id="panel" srcdoc="<button id='A' onclick='if(confirm(&quot;open&quot;)){document.title+=this.id;window.open(&quot;/next&quot;)}'>Submit</button><button id='B' onclick='document.title+=this.id'>Submit</button>"></iframe>
         <button id="auto" onclick="document.title=confirm('mode')?'yes':'no'">Auto</button>
+        <button id="ask" onclick="if(event.isTrusted && confirm('save'))fetch('/save',{method:'POST'}).then(r=>r.text()).then(n=>this.textContent='Saved '+n)">Save</button>
         <script>let submissions=0;document.body.dataset.submissions="0";function submitOnce(){document.body.dataset.submissions=String(++submissions);alert('start');if(confirm('proceed'))document.title=submissions+':'+prompt('name');else document.title=submissions+':cancelled'}</script>`,
 						{ headers: { "Content-Type": "text/html" } },
-					),
+					);
+		},
 	});
 	try {
 		await run("session", "start", name, "--url", fixture.url.href);
 		const left = (await data("tab", "list"))[0].tabId;
-		await cli("tab", "new", fixture.url.href, "--name", "right");
+		const right = (
+			await data("tab", "new", fixture.url.href, "--name", "right")
+		).tabId;
 		const side = ["--tab", left];
 		// Syntax errors need no live dialog. Keep unrelated CLI startup time
 		// outside the pending action; stale and racing replies still use real IDs.
@@ -51,7 +60,9 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 				(await error(...side, "dialog", ...args)).code,
 				"INVALID_ARGUMENTS",
 			);
-		const first = await data(...side, "click", "#go");
+		const handoff = await receipt(...side, "click", "#go");
+		assert.equal(handoff.kind, "waitingForDialog");
+		const first = handoff.data;
 		assert.equal(first.tabId, left);
 		assert.equal(first.waitingForDialog, true);
 		assert.equal(first.type, "alert");
@@ -61,10 +72,28 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		);
 		assert.ok(first.actionId && first.dialogId);
 		assert.equal(
-			(await data(...side, "dialog", "status", "--action-id", first.actionId))
-				.dialogId,
-			first.dialogId,
+			(
+				await error(
+					...side,
+					"--input-hold",
+					crypto.randomUUID(),
+					"dialog",
+					"accept",
+					"--dialog-id",
+					first.dialogId,
+				)
+			).code,
+			"INPUT_HOLD_NOT_FOUND",
 		);
+		const query = await receipt(
+			...side,
+			"dialog",
+			"status",
+			"--action-id",
+			first.actionId,
+		);
+		assert.equal(query.kind, "result");
+		assert.deepEqual(query.data, first);
 		assert.equal(await cli("title"), "Ready");
 		assert.equal(
 			(await error(...side, "--timeout", "300", "title")).code,
@@ -92,9 +121,9 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 			1,
 			JSON.stringify(attempts),
 		);
-		const second = JSON.parse(
-			attempts.find((x) => x.code === 0)?.out ?? "null",
-		).data;
+		const next = JSON.parse(attempts.find((x) => x.code === 0)?.out ?? "null");
+		assert.equal(next.kind, "waitingForDialog");
+		const second = next.data;
 		assert.equal(second.type, "confirm");
 		assert.equal(second.actionId, first.actionId);
 		assert.notEqual(second.dialogId, first.dialogId);
@@ -111,7 +140,7 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 		assert.equal(third.type, "prompt");
 		assert.equal(third.actionId, first.actionId);
 		assert.notEqual(third.dialogId, second.dialogId);
-		const result = await data(
+		const answered = await receipt(
 			...side,
 			"dialog",
 			"accept",
@@ -119,6 +148,8 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 			"--dialog-id",
 			third.dialogId,
 		);
+		assert.equal(answered.kind, "action");
+		const result = answered.data;
 		assert.equal(result.action.id, first.actionId);
 		assert.equal(result.action.status, "completed");
 		assert.deepEqual(result.result, {
@@ -151,6 +182,89 @@ export async function checkDialogs({ run, command, sessions }: Harness) {
 			/completed.*\nClicked #go/,
 		);
 		assert.equal(await cli(...side, "title"), "2:cancelled");
+		// The last answer selects the presentation of the original input and
+		// its observation. Never repeat the click or take a second snapshot.
+		let revision = 0;
+		for (const observe of [true, false]) {
+			for (const json of [true, false]) {
+				const start = json ? cli : receipt;
+				const expected = saves + 1;
+				await start(
+					...side,
+					...(observe ? ["--observe"] : []),
+					"click",
+					"#ask",
+				);
+				const wait = await data(...side, "dialog", "status");
+				assert.ok(wait.dialogId && wait.actionId);
+				const answer = [
+					...side,
+					"dialog",
+					"accept",
+					"--dialog-id",
+					wait.dialogId,
+				];
+				if (observe) revision++;
+				if (json) {
+					const response = await receipt(...answer);
+					assert.equal(response.kind, "action");
+					const value = response.data;
+					assert.deepEqual(value.action, {
+						id: wait.actionId,
+						tabId: left,
+						status: "completed",
+					});
+					assert.deepEqual(value.result, {
+						clicked: true,
+						button: "left",
+						target: "#ask",
+						clickCount: 1,
+					});
+					if (observe) {
+						assert.equal(value.activeTabId, right);
+						assert.equal(value.observation.status, "completed");
+						assert.equal(value.observation.snapshot.tabId, left);
+						assert.equal(value.observation.snapshot.revision, revision);
+					} else assert.ok(!("observation" in value));
+				} else {
+					const text = await cli(...answer);
+					assert.ok(
+						text.startsWith(`Action ${wait.actionId} completed.\nClicked #ask`),
+						text,
+					);
+					assert.equal(
+						text.match(/Observation on /g)?.length ?? 0,
+						observe ? 1 : 0,
+					);
+					if (observe) assert.ok(text.includes(`full r${revision} `), text);
+				}
+				await cli(...side, "wait", "--text", `Saved ${expected}`);
+				assert.equal(saves, expected);
+			}
+		}
+		await cli(
+			...side,
+			"--observe",
+			"eval",
+			"(() => { if (confirm('Continue?')) throw Error('after confirmation') })()",
+		);
+		const waiting = await data(...side, "dialog", "status");
+		const failed = await command([
+			"--json",
+			...scope,
+			...side,
+			"dialog",
+			"accept",
+			"--dialog-id",
+			waiting.dialogId,
+		]);
+		assert.notEqual(failed.code, 0);
+		const failure = JSON.parse(failed.out);
+		assert.equal(failure.kind, "action");
+		assert.equal(failure.data.action.id, waiting.actionId);
+		assert.equal(failure.data.action.status, "unknown");
+		assert.equal(failure.data.observation.status, "skipped");
+		assert.match(failure.error.message, /after confirmation/);
 		for (const [mode, title] of [
 			["auto-accept", "yes"],
 			["auto-dismiss", "no"],

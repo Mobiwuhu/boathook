@@ -227,6 +227,74 @@ describe("command scheduler", () => {
 		expect(order).toEqual(["same lane", "exclusive", "other lane"]);
 	});
 
+	test.each([
+		"before",
+		"after",
+	])("a peer needs the release queued %s an exclusive request", async (position) => {
+		const scheduler = createQueue();
+		const release = Promise.withResolvers<void>();
+		const peer = scheduler.enqueue(onTab("B", () => release.promise));
+		const order: string[] = [];
+		let held = false;
+		const down = scheduler.enqueue(
+			onTab("A", async () => {
+				held = true;
+			}),
+		);
+		const enqueueRelease = () =>
+			scheduler.enqueue(
+				onTab("A", async () => {
+					order.push("release");
+					held = false;
+					release.resolve();
+				}),
+			);
+		const earlier = position === "before" ? enqueueRelease() : undefined;
+		const conflict = new Error("conflict");
+		const exclusive = scheduler.enqueue(
+			{
+				check(isBusy) {
+					if (held && !isBusy("A")) throw conflict;
+				},
+				async run() {
+					order.push("exclusive");
+				},
+			},
+			500,
+			undefined,
+			"exclusive",
+		);
+		const up = earlier ?? enqueueRelease();
+		const next = scheduler.enqueue({
+			async run() {
+				order.push("next");
+			},
+		});
+		const follower = scheduler.enqueue(
+			onTab("C", async () => {
+				order.push("follower");
+			}),
+		);
+		try {
+			expect(scheduler.queued).toMatchObject({
+				count: 4,
+				barrier: { command: "exclusive" },
+			});
+			if (earlier) expect(await exclusive).toBe(true);
+			else await expect(exclusive).rejects.toBe(conflict);
+			await Promise.all([down, up, peer, next, follower]);
+			expect(order).toEqual(
+				earlier
+					? ["release", "exclusive", "next", "follower"]
+					: ["release", "next", "follower"],
+			);
+			expect(held).toBe(false);
+			expect(scheduler.queued).toEqual({ count: 0 });
+		} finally {
+			release.resolve();
+		}
+	});
+
 	test("expires an exclusive request and unblocks idle lanes", async () => {
 		const scheduler = createQueue();
 		const release = Promise.withResolvers<void>();

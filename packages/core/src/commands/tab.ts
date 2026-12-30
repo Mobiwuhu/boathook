@@ -76,7 +76,8 @@ export const tabCommands = commandGroup(
 				),
 		}),
 		rename: parsedContextCommand({
-			plan: () => ({ actionTarget: "page" }),
+			annotate: true,
+			target: "page",
 			description: t("commands.tab.renameSelectedTab"),
 			args: z.object({ name: tabNameSchema }),
 			run: ({ tabs, request, input }) => {
@@ -97,8 +98,8 @@ export const tabCommands = commandGroup(
 			},
 		}),
 		switch: parsedContextCommand({
-			plan: () => ({ actionTarget: "page" }),
-			requiresTab: true,
+			annotate: true,
+			target: "required",
 			description: t("commands.tab.bringTabForegroundAndSelectIt"),
 			details: t("commands.tab.switchingResumesFrozenTabUnderChrome"),
 			run: async ({ tabs, tabPage: pageFor, resumeTab, request, signal }) => {
@@ -128,6 +129,7 @@ export const tabCommands = commandGroup(
 			},
 		}),
 		close: parsedContextCommand({
+			target: "page",
 			description: t("commands.tab.closeSelectedTab"),
 			plan: () => ({ allowHeldInput: true }),
 			run: async ({ tabs, tabPage: pageFor, request, signal }) => {

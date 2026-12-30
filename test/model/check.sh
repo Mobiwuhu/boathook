@@ -117,6 +117,23 @@ EOF
       run_model
       return
       ;;
+    hold-barrier|hold-barrier-late|hold-barrier-early)
+      model=BoundedDrain
+      case "$name" in
+        hold-barrier-late) fault=lateCheck; violation=HoldResolved ;;
+        hold-barrier-early) fault=earlyCheck; violation=EarlierRelease ;;
+      esac
+      config="$work_dir/$name.cfg"
+      cat > "$config" <<EOF
+CONSTANTS Scenario = "queue" Fault = "$fault"
+CHECK_DEADLOCK FALSE
+SPECIFICATION HoldSpec
+INVARIANTS TypeOK Exclusive QueueBarrier EarlierRelease
+PROPERTIES SafeRelease SameTabFIFO HoldResolved
+EOF
+      run_model
+      return
+      ;;
     drain|unbounded|tab-close|session-close)
       model=BoundedDrain
       if [ "$name" = unbounded ]; then fault=unbounded; violation=Resolved; fi
@@ -272,7 +289,7 @@ if [ "$requested" = all ] || [ "$requested" = except-wait ] || [ "$requested" = 
   if [ "$requested" = config ]; then exit 0; fi
 fi
 check_remaining() {
-  for scenario_name in transaction transaction-queue transaction-late transaction-release viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session; do
+  for scenario_name in transaction transaction-queue transaction-late transaction-release viewport viewport-legacy viewport-exclusive viewport-write viewport-rollback barrier barrier-call barrier-cleanup barrier-session hold-barrier hold-barrier-late hold-barrier-early; do
     check "$scenario_name"
   done
   for scenario_name in invocation miss-abort shared-signal late-dispatch borrow abort-throw callback-throw dismiss skip-dispose stale-release wait-callback wait-remote late-effect drain unbounded tab-close session-close queue names effects observe unsafe-read parallel session-dialog eager-context rebind-name duplicate-name raw-access detached-call; do

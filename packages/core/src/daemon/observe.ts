@@ -1,3 +1,5 @@
+import { t } from "@boathook/i18n";
+import { isCommandError } from "@boathook/plugin-sdk";
 import { errors } from "playwright";
 import type { PageActivity } from "../browser/activity.ts";
 import type { TabState } from "../browser/tabs.ts";
@@ -33,6 +35,7 @@ async function snapshot(
 export type Observation = {
 	tabId: string;
 	status: "completed" | "failed" | "busy" | "timeout" | "skipped";
+	error?: { code: "TAB_GONE"; message: string };
 	network?: ReturnType<PageActivity["summary"]>;
 } & Partial<Awaited<ReturnType<typeof snapshot>>>;
 
@@ -82,20 +85,23 @@ export async function observe(
 			? await result
 			: { tabId, status: "busy", network: activity.summary(0) };
 	} catch (error) {
-		return {
-			tabId,
-			network: activity.summary(
-				waited ??
-					(settlingAt === undefined
-						? 0
-						: Math.round(performance.now() - settlingAt)),
-			),
-			status:
-				error instanceof CommandTimeout ||
-				error instanceof errors.TimeoutError ||
-				execution.signal.aborted
-					? "timeout"
-					: "failed",
-		};
+		const network = activity.summary(
+			waited ??
+				(settlingAt === undefined
+					? 0
+					: Math.round(performance.now() - settlingAt)),
+		);
+		if (isCommandError(error) && error.code === "TAB_GONE")
+			return {
+				tabId,
+				network,
+				status: "failed",
+				error: { code: error.code, message: t("daemon.actionResult.tabGone") },
+			};
+		const timedOut =
+			error instanceof CommandTimeout ||
+			error instanceof errors.TimeoutError ||
+			execution.signal.aborted;
+		return { tabId, network, status: timedOut ? "timeout" : "failed" };
 	}
 }

@@ -141,7 +141,7 @@ export async function handleGoto(
 	page: Page,
 	url: string,
 	display?: Display,
-	json?: boolean,
+	request: { readonly json?: boolean } = {},
 	navigationTimeout = DEFAULT_NAVIGATION_MS,
 ): Promise<Response> {
 	if (!url)
@@ -225,12 +225,12 @@ export async function handleGoto(
 			const blocked = await cdnBlockDiagnostic(page, navigationResponse, title);
 			if (blocked) {
 				const error = navigationError(blocked, "HTTP_ACCESS_BLOCKED");
-				return error.ok || !json
+				return error.ok || !request.json
 					? error
 					: { ...error, report: jsonResponse(receipt) };
 			}
 		}
-		if (json) return jsonResponse(receipt);
+		if (request.json) return jsonResponse(receipt);
 		const lines = [
 			display ? `${title} [${describeDisplay(display)}]` : title,
 			`URL ${finalUrl}`,

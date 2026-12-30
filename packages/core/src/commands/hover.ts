@@ -8,12 +8,12 @@ export async function handleHover(
 	locator: Locator,
 	target: string,
 	duration = 0,
-	json = false,
+	request: { readonly json?: boolean } = {},
 ): Promise<Response> {
 	const options = driverOptions();
 	await locator.hover(options);
 	if (duration) await sleep(duration, undefined, { signal: options.signal });
-	if (json)
+	if (request.json)
 		return jsonResponse({ hovered: true, target, durationMs: duration });
 	return {
 		ok: true,

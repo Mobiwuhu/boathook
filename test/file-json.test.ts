@@ -108,7 +108,9 @@ function data(...args: string[]) {
 	});
 	const output = result.stdout.toString();
 	expect(result.exitCode, output || result.stderr.toString()).toBe(0);
-	return JSON.parse(output).data;
+	const receipt = JSON.parse(output);
+	expect(receipt).toMatchObject({ ok: true, kind: "result" });
+	return receipt.data;
 }
 
 test("ci init reports the workflow path and only required variables in Chinese", async () => {

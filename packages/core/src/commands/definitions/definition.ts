@@ -20,9 +20,11 @@ import type { Response } from "../../ipc/result.ts";
 import type { ExecutionScope } from "../../runtime/timeout.ts";
 import type { SessionClipboard } from "../clipboard.ts";
 import type { DialogInput } from "../dialog.ts";
+import { longFlag } from "../prepare.ts";
 import type { PublishedState } from "../queries.ts";
 import type { Script } from "../script.ts";
 import type { TabRegistry } from "../tab.ts";
+import { enabled, type Target, type TargetRule, targetFor } from "../target.ts";
 import type { createTraceRecorder } from "../trace.ts";
 import type { createVideoState } from "../video.ts";
 
@@ -80,10 +82,15 @@ export type ReadCliInput = (
 	input: NonNullable<WireRequest["input"]>,
 	stdin: Bun.BunFile,
 ) => Promise<void>;
+// Exclusive page operations serialize shared state. Only context access grants
+// the script a browser-wide channel. Either requires the same scheduling slot.
+export type PageAccess = "exclusive" | "context";
 type CommandMetadata = {
 	syntax?: OperandSyntax;
 	readCliInput?: { field: string; value: true | "-"; read: ReadCliInput };
-	requiresTab?: boolean;
+	target?: TargetRule;
+	access?: PageAccess | { field: string; present: PageAccess };
+	annotate?: true;
 
 	description: string;
 	usage?: string;
@@ -100,6 +107,7 @@ type CommandMetadata = {
 // focus, and following a popup always requires pointer admission.
 export type PageBehavior =
 	| { effect: "read" | "wait"; inputUse?: never }
+	| { effect: "evaluate"; access?: never; inputUse?: never }
 	| { effect: "activate"; inputUse: "pointer" | ModifiedPointer }
 	| { effect: "change"; inputUse?: InputUse }
 	| { effect: "invalidate"; inputUse?: "unheld" };
@@ -120,6 +128,7 @@ export const inputAction = (inputUse: InputUse): PageBehavior => ({
 export function observable(behavior?: PageBehavior) {
 	return (
 		behavior?.effect === "wait" ||
+		behavior?.effect === "evaluate" ||
 		behavior?.effect === "activate" ||
 		behavior?.effect === "change"
 	);
@@ -129,29 +138,30 @@ type Run<Context> = (context: Context) => Response | Promise<Response>;
 type Prepared<Context> =
 	| (ExecutionPlan & {
 			ok: true;
+			target?: Target;
+			access?: PageAccess;
 			run: Run<Context>;
 	  })
 	| CommandFailure;
 type Command<Context> = CommandMetadata & {
-	prepare: (
-		name: string,
-		fields: CommandFields,
-		globals?: Pick<Request, "tab">,
-	) => Prepared<Context>;
+	prepare: (name: string, fields: CommandFields) => Prepared<Context>;
 };
 export type PageCommand = Omit<Command<PageInvocation>, "prepare"> & {
 	scope: "page";
-	prepare(
-		...args: Parameters<Command<PageInvocation>["prepare"]>
-	):
+	prepare(...args: Parameters<Command<PageInvocation>["prepare"]>):
 		| CommandFailure
-		| (Prepared<PageInvocation> & { ok: true; behavior: PageBehavior });
+		| (Prepared<PageInvocation> & {
+				ok: true;
+				behavior: PageBehavior;
+		  });
 };
 type SessionCommand = Omit<Command<SessionInvocation>, "prepare"> & {
 	scope: "session";
 	prepare(
 		...args: Parameters<Command<SessionInvocation>["prepare"]>
-	): Prepared<SessionInvocation> | { ok: true; read: Run<PageInvocation> };
+	):
+		| Prepared<SessionInvocation>
+		| { ok: true; target: "page"; read: Run<PageInvocation> };
 };
 type InspectionCommand = Command<Inventory> & { scope: "inspect" };
 type QueryCommand = Command<PublishedState> & {
@@ -204,10 +214,7 @@ export function invalidArguments(error: string): CommandFailure {
 
 type Schema = z.ZodObject | undefined;
 export type ExecutionPlan = {
-	// Session admission alone says nothing about the primary target. Scratch
-	// pages and resource management have no target for action annotations.
-	actionTarget?: "page" | "session";
-	exclusive?: boolean;
+	annotate?: boolean;
 	inspection?: boolean;
 	// Session-wide work requires idle input unless it is safe to run during a hold.
 	allowHeldInput?: true;
@@ -223,7 +230,9 @@ type ParsedCommand<Context, Args extends Schema, Options extends Schema> = Pick<
 	| "behavior"
 	| "subcommands"
 	| "syntax"
-	| "requiresTab"
+	| "target"
+	| "access"
+	| "annotate"
 	| "readCliInput"
 > & {
 	args?: Args;
@@ -242,12 +251,6 @@ type PreparedDefinition<C, A extends Schema, O extends Schema> =
 			plan(input: ParsedInput<A, O>): ExecutionPlan & { run: Run<C> };
 	  });
 
-function flagName(key: string, alias?: string) {
-	return alias
-		? `-${alias}`
-		: `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-}
-
 function optionFlags(options?: z.ZodObject, alias?: Record<string, string>) {
 	return z.object(
 		Object.fromEntries(
@@ -255,11 +258,11 @@ function optionFlags(options?: z.ZodObject, alias?: Record<string, string>) {
 				const short = alias?.[key];
 				const entries = [
 					[
-						flagName(key, short),
+						short ? `-${short}` : longFlag(key),
 						short ? schema.meta({ ...schema.meta(), inputName: key }) : schema,
 					] as const,
 				];
-				if (short) entries.push([flagName(key), schema]);
+				if (short) entries.push([longFlag(key), schema]);
 				return entries;
 			}),
 		),
@@ -292,15 +295,7 @@ function withParsedInput<A extends Schema, O extends Schema, Result>(
 		...metadata,
 		args,
 		options: flags,
-		prepare(
-			name: string,
-			fields: CommandFields,
-			globals?: Pick<Request, "tab">,
-		) {
-			if (metadata.requiresTab && !globals?.tab)
-				return invalidArguments(
-					t("help.definition.requiresTabNameOrTabId", { name }),
-				);
+		prepare(name: string, fields: CommandFields) {
 			try {
 				return bind({
 					args: args?.parse(fields.args, validation) ?? {},
@@ -332,12 +327,23 @@ function parsedCommand<Context, A extends Schema, O extends Schema>({
 	...metadata
 }: PreparedDefinition<Context, A, O>): Command<Context> {
 	return withParsedInput<A, O, Prepared<Context>>(metadata, (input) => {
-		if (!run) return { ok: true, ...plan(input) };
-		return {
-			ok: true,
-			...plan?.(input),
-			run: (context) => run({ ...context, input }),
-		};
+		// Resolve the policy after defaults and transforms, from the handler's input.
+		const fields: Record<string, unknown> = { ...input.args, ...input.options };
+		const target = metadata.target && targetFor(metadata.target, fields);
+		const rule = metadata.access;
+		const access =
+			typeof rule === "object"
+				? enabled(fields[rule.field])
+					? rule.present
+					: undefined
+				: rule;
+		const prepared = run
+			? {
+					...plan?.(input),
+					run: (context: Context) => run({ ...context, input }),
+				}
+			: plan(input);
+		return { ok: true, ...prepared, target, access };
 	});
 }
 export function dialogControl<
@@ -370,8 +376,8 @@ export function parsedPageCommand<
 	return {
 		...metadata,
 		scope: "page",
-		prepare(...args) {
-			const prepared = prepare(...args);
+		prepare(name, fields) {
+			const prepared = prepare(name, fields);
 			if (!prepared.ok) return prepared;
 			return {
 				...prepared,
@@ -402,8 +408,8 @@ export function parsedContextCommand<
 	return {
 		...metadata,
 		scope: "session",
-		prepare(name, fields, globals) {
-			const prepared = prepare(name, fields, globals);
+		prepare(name, fields) {
+			const prepared = prepare(name, fields);
 			if (!prepared.ok) return prepared;
 			return {
 				...prepared,
@@ -417,19 +423,24 @@ export function parsedContextCommand<
 // A URL requires a managed scratch page. A current-page report only owns its tab.
 export function pageReport<A extends Schema, O extends Schema>({
 	plan,
+	source,
 	...metadata
 }: Omit<ParsedCommand<never, A, O>, "plan" | "run"> & {
+	source: string;
 	plan(
 		input: ParsedInput<A, O>,
 	): { read: Run<PageInvocation> } | { scratch: Run<ContextInvocation> };
 }): SessionCommand {
 	return {
 		scope: "session",
+		target: { field: source, present: "session", absent: "page" },
+		access: { field: source, present: "context" },
 		...withParsedInput<A, O, ReturnType<SessionCommand["prepare"]>>(
 			metadata,
 			(input) => {
 				const report = plan(input);
-				if ("read" in report) return { ok: true, read: report.read };
+				if ("read" in report)
+					return { ok: true, target: "page", read: report.read };
 				return {
 					ok: true,
 					run: ({ withContext, ...session }) =>
@@ -457,7 +468,14 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 	const prefix = observable(command.behavior)
 		? "boathook [--observe]"
 		: "boathook";
-	if (command.usage) return command.usage.replace(/^boathook\b/, prefix);
+	if (command.usage) {
+		if (command.behavior?.effect !== "evaluate")
+			return command.usage.replace(/^boathook\b/, prefix);
+		const [synopsis, ...details] = command.usage.split("\n\n");
+		return [synopsis?.replace(/^boathook\b/gm, prefix), ...details].join(
+			"\n\n",
+		);
+	}
 	const argumentsHelp = Object.entries(command.args?.shape ?? {}).map(
 		([key, schema]) => (schema.isOptional() ? `[${key}]` : `<${key}>`),
 	);
@@ -474,7 +492,7 @@ export function commandUsage(name: string, command: CommandMetadata): string {
 	const invocation = [
 		t("help.definition.sessionName", {
 			prefix,
-			suffix: command.requiresTab ? t("help.definition.tabTab") : "",
+			suffix: command.target === "required" ? t("help.definition.tabTab") : "",
 		}),
 		name,
 		...argumentsHelp,

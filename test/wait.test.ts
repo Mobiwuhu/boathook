@@ -90,7 +90,9 @@ describe("wait", () => {
 		});
 		for (const state of ["hidden", "attached", "detached"] as const) {
 			expect(
-				await handleWait(target, "#ready", { state }, within(100), true),
+				await handleWait(target, "#ready", { state }, within(100), {
+					json: true,
+				}),
 			).toEqual({
 				ok: true,
 				format: "json",
@@ -164,7 +166,9 @@ describe("wait", () => {
 			{ url: "/one/[^/]+[?]tag=[*]$", urlMatch: "regex" },
 		] as const) {
 			expect(
-				await handleWait(target, undefined, options, within(100), true),
+				await handleWait(target, undefined, options, within(100), {
+					json: true,
+				}),
 			).toMatchObject({ ok: true, data: { url: url() } });
 		}
 		for (const options of [

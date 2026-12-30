@@ -255,6 +255,7 @@ export const diagnosticsCommands = {
 		},
 	}),
 	responsive: parsedContextCommand({
+		target: { field: "url", present: "session", absent: "page" },
 		keepsSnapshot: true,
 		description: t(
 			"help.diagnostics.captureScreenshotsAcrossViewportBreakpoints",
@@ -282,21 +283,22 @@ export const diagnosticsCommands = {
 		plan: ({ options }) => {
 			const breakpoints = parseBreakpoints(options.breakpoints);
 			return {
-				run: ({ withPage, withScratchPage, request }) =>
-					withPage(({ page }) =>
-						withScratchPage((scratch) =>
-							handleResponsive(scratch, {
-								url: options.url ?? page.url(),
-								out: options.out,
-								breakpoints,
-								json: request.json,
-							}),
-						),
-					),
+				run: async ({ withPage, withScratchPage, request }) => {
+					const url = options.url ?? (await withPage(({ page }) => page.url()));
+					return withScratchPage((scratch) =>
+						handleResponsive(scratch, {
+							url,
+							out: options.out,
+							breakpoints,
+							json: request.json,
+						}),
+					);
+				},
 			};
 		},
 	}),
 	seo: pageReport({
+		source: "url",
 		description: t("help.diagnostics.runSeoAuditCurrentPage"),
 		usage: t("help.diagnostics.jsonSessionNameSeoUrlCheck"),
 		args: z.object({

@@ -1,12 +1,13 @@
 import { t } from "@boathook/i18n";
 import type { Locator } from "playwright";
 import { driverOptions } from "../browser/driver.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
+import type { Response } from "../ipc/result.ts";
+import type { FieldReply } from "./locator-actions.ts";
 
 export async function handleFill(
 	locator: Locator,
 	value: string,
-	json = false,
+	reply: FieldReply = (_, text) => ({ ok: true, data: text() }),
 ): Promise<Response> {
 	// Pin the field through the readback. A re-render may replace the selector.
 	const field = await locator.elementHandle(driverOptions());
@@ -51,17 +52,15 @@ export async function handleFill(
 			requestedLength: value.length,
 			actualLength: result?.actualLength ?? null,
 		};
-		if (json) return jsonResponse({ ...lengths, ...(warning && { warning }) });
-		return {
-			ok: true,
-			data: warning
+		return reply({ ...lengths, ...(warning && { warning }) }, () =>
+			warning
 				? t("commands.fill.warning", {
 						warning,
-						requested: value.length,
+						requested: lengths.requestedLength,
 						actual: lengths.actualLength ?? t("commands.fill.unknownLength"),
 					})
 				: t("commands.fill.filled"),
-		};
+		);
 	} finally {
 		await field.dispose().catch(() => {});
 	}

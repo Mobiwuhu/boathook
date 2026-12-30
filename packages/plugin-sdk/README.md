@@ -58,6 +58,8 @@ boathook --json --session page-info-demo plugin page-info capture ./page-info.pn
 
 Use the SDK’s `PluginPage`, `PluginHandle` and `PluginElement` for page commands. The host adapts them to the browser driver. For native operations, `prepareContext` provides `context` and `preparePage` provides `rawPage`. Those native types follow the installed Patchright version.
 
+A command callback loses its page access when its invocation ends. A listener installed on a native object by a trusted setup hook can still dispatch input independently of the command queue. Limit those listeners to observation and release them with `onDispose`. Keep writes within a command invocation.
+
 `create({ command })` runs synchronously once for this plugin in each running session. Keep shared state in its closure. Packaging calls the same factory to discover commands. Browser setup belongs in lifecycle hooks.
 
 - `command.page({ name, summary, args, flags, run })` gives `run` a `{ page, input, execution }` object. boathook binds the tab after earlier exclusive session operations finish. The same tab runs commands in order through cleanup. Different tabs can run commands concurrently.
@@ -65,7 +67,7 @@ Use the SDK’s `PluginPage`, `PluginHandle` and `PluginElement` for page comman
 - `command.inspect({ name, summary, args, flags, run })` receives `input`, `execution` and an isolated `config.current` snapshot. It cannot change configuration or access a page. Inspections respect session ordering and leave `LAST USED` unchanged.
 - `command.session({ name, summary, args, flags, run })` gives `run` a `{ config, input, execution }` object. It runs exclusively in the session and works with any number of tabs. `config.current` is the committed configuration with schema defaults. Return `config.change(saved => ({ options, data }))` to submit new options and success data.
 - `input` combines the parsed fields from `args` and `flags`. Give each field a unique name. `callerPath()` resolves a file path relative to the invoking CLI. Use `z.array(callerPath())` for lists.
-- `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure.
+- `execution.signal` signals cancellation. Use `execution.remainingMs()` to budget downstream operations. Return data directly or use `pluginResponse(data, attachments)` to include files. Throw `CommandError(code, message, exitCode, attachments)` for a structured failure. The CLI keeps returned values under `data` with top-level `kind: "result"`. Returning `false` or `{ "ok": false }` succeeds. A thrown failure needs a nonempty code and message. The CLI preserves integer exit codes from 1 to 255 and uses 1 for invalid failure codes.
 
 The host gives each command a native `AbortSignal`. It catches throws and rejected promises from listeners registered directly on `execution.signal`. Plugins share the daemon process. Handle errors in timers, detached tasks and listeners on signals you create yourself. A synchronous loop in a plugin can block the daemon.
 

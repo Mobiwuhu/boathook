@@ -103,12 +103,14 @@ test("batch sends one named request per line with fresh language, stops at the f
 				rows: [
 					{
 						command: "snapshot",
+						kind: "result",
 						session: "qa",
 						ok: true,
 						data: { ref: "@e1" },
 					},
 					{
 						command: "eval",
+						kind: "result",
 						session: "qa",
 						ok: false,
 						error: { code: "COMMAND_OUTCOME_UNKNOWN", message: "lost" },
@@ -181,6 +183,7 @@ test("a malformed first line stops before the queued browser action", async () =
 		expect(result.code).toBe(2);
 		expect(result.rows).toHaveLength(1);
 		expect(result.rows[0]).toMatchObject({
+			kind: "result",
 			ok: false,
 			command: "batch",
 			session: "qa",

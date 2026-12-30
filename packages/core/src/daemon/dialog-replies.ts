@@ -1,44 +1,59 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@boathook/i18n";
 import type { PendingDialog } from "../browser/dialogs.ts";
-import { jsonResponse, type Response } from "../ipc/result.ts";
-import { completedAction } from "./action-result.ts";
+import {
+	type CommandReport,
+	jsonResponse,
+	type Response,
+} from "../ipc/result.ts";
+import type { ActionProgress } from "./action-result.ts";
 
-export type DialogNotice = (tabId: string, dialog: PendingDialog) => void;
+export type DialogNotice = (
+	tabId: string,
+	dialog: PendingDialog,
+	owner: ActionProgress,
+) => void;
 
 type Action = { actionId: string; tabId: string };
-type Wait = Action & { dialog: PendingDialog };
-type Update = Wait | (Action & { result: Response });
+type Wait = Action & { dialog: PendingDialog; owner: ActionProgress };
+type Update = Wait | { result: Response };
 
-function receipt(update: Update, json: boolean): Response {
-	const { actionId, tabId } = update;
-	if ("dialog" in update) {
-		const { id: dialogId, type, message } = update.dialog;
-		return json
-			? jsonResponse({
-					waitingForDialog: true,
+function waiting(
+	{ actionId, tabId, dialog }: Wait,
+	json: boolean,
+): CommandReport {
+	const { id: dialogId, type, message } = dialog;
+	return json
+		? jsonResponse({
+				waitingForDialog: true,
+				actionId,
+				tabId,
+				dialogId,
+				type,
+				message,
+			})
+		: {
+				ok: true,
+				data: t("daemon.dialogReplies.waitingDialogActionUseTabDialog", {
+					type,
+					message,
 					actionId,
 					tabId,
 					dialogId,
-					type,
-					message,
-				})
-			: {
-					ok: true,
-					data: t("daemon.dialogReplies.waitingDialogActionUseTabDialog", {
-						type,
-						message,
-						actionId,
-						tabId,
-						dialogId,
-						tabId2: tabId,
-						dialogId2: dialogId,
-					}),
-				};
+					tabId2: tabId,
+					dialogId2: dialogId,
+				}),
+			};
+}
+
+function receipt(update: Update, json: boolean): Response {
+	if ("dialog" in update) {
+		const response = waiting(update, json);
+		return response.format === "json"
+			? { ...response, kind: "waitingForDialog" }
+			: response;
 	}
-	const { result } = update;
-	if (!result.ok) return result;
-	return completedAction(result, json, { actionId, tabId });
+	return update.result;
 }
 
 // An early reply changes the recipient, never the lifetime of the scheduled
@@ -46,7 +61,7 @@ function receipt(update: Update, json: boolean): Response {
 export class DialogReplies {
 	private readonly replies = new WeakMap<
 		PendingDialog,
-		{ actionId: string; next: Promise<Update> }
+		{ wait: Wait; next: Promise<Update> }
 	>();
 	private readonly waiting = new Map<string, Wait>();
 	private readonly completed = new Map<
@@ -63,16 +78,16 @@ export class DialogReplies {
 		let next: PromiseWithResolvers<Update> | undefined;
 		let sent: Promise<void> | undefined;
 		let done = false;
-		const original = await run((tabId, dialog) => {
+		const original = await run((tabId, dialog, owner) => {
 			if (done || !dialog.waiting) return;
 			const actionId = wait?.actionId ?? `a-${randomUUID()}`;
 			if (wait) this.replies.delete(wait.dialog);
-			wait = { actionId, tabId, dialog };
+			wait = { actionId, tabId, dialog, owner };
 			this.waiting.set(actionId, wait);
 			if (next) next.resolve(wait);
 			else sent = send(receipt(wait, json));
 			next = Promise.withResolvers<Update>();
-			this.replies.set(dialog, { actionId, next: next.promise });
+			this.replies.set(dialog, { wait, next: next.promise });
 		});
 		done = true;
 		if (!wait || !next) return send(original);
@@ -87,7 +102,9 @@ export class DialogReplies {
 		const { actionId, tabId } = wait;
 		this.waiting.delete(actionId);
 		this.replies.delete(wait.dialog);
-		next.resolve({ actionId, tabId, result });
+		next.resolve({
+			result: wait.owner.receiver?.json ? wait.owner.receipt(result) : result,
+		});
 		// Keep only terminal metadata. Never retain prompt text or command output.
 		const code = result.ok ? undefined : result.code;
 		const status = result.ok
@@ -101,7 +118,7 @@ export class DialogReplies {
 	}
 
 	actionId(dialog?: PendingDialog) {
-		return dialog && this.replies.get(dialog)?.actionId;
+		return dialog && this.replies.get(dialog)?.wait.actionId;
 	}
 
 	async answer(
@@ -109,16 +126,23 @@ export class DialogReplies {
 		json: boolean,
 		respond: () => Promise<Response>,
 	) {
-		const next = dialog && this.replies.get(dialog)?.next;
-		const result = await respond();
-		if (!result.ok || !next) return result;
-		return receipt(await next, json);
+		const reply = dialog?.waiting ? this.replies.get(dialog) : undefined;
+		// PendingDialog claims the answer synchronously. Set the recipient before
+		// Chrome can resume the original action or open the next dialog.
+		const response = respond();
+		if (reply && !dialog?.waiting && !dialog?.closed) {
+			const { owner, actionId } = reply.wait;
+			owner.receiver = { actionId, json };
+		}
+		const result = await response;
+		if (!result.ok || !reply) return result;
+		return receipt(await reply.next, json);
 	}
 
 	status(actionId: string, tab: string | undefined, json: boolean): Response {
 		const wait = this.waiting.get(actionId);
 		if (wait && (!tab || tab === wait.tabId) && wait.dialog.waiting)
-			return receipt(wait, json);
+			return waiting(wait, json);
 		const value = wait
 			? { actionId, tabId: wait.tabId, status: "running" }
 			: this.completed.get(actionId);

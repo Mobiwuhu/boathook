@@ -61,4 +61,24 @@ BarrierLocal ==
 BarrierReply == \E r \in {"left", "session"}: Phase(r) = "draining" /\ Abandon(r)
 BarrierSpec == Init /\ [][BarrierLocal \/ BarrierReply]_s /\ WF_s(BarrierLocal)
 PeerRuns == <> (Phase("right") = "running")
+
+\* B waits for A's keyup. Submit the release and the exclusive request in
+\* either order. No queue deadline, hold expiry or cancellation can help.
+RejectHeld ==
+    /\ Phase("session") = "queued" /\ Phase("right") # "done"
+    /\ Fault # "lateCheck"
+    /\ \/ Fault = "earlyCheck"
+       \/ Phase("right") = "new"
+       \/ Phase("right") = "queued" /\ Earlier("session", "right")
+    /\ s' = [s EXCEPT !.request["session"].phase = "notStarted"]
+FinishPage(r) == Start(r) \/ Return(r, 1) \/ CleanupSettled(r, 1) \/ RetireWork(r, 1) \/ Release(r)
+HoldStep ==
+    \/ Submit("left", "B") \/ Admit("left")
+    \/ Phase("left") = "running" /\ (Submit("right", "A") \/ Submit("session", Context))
+    \/ RejectHeld \/ Admit("right") \/ FinishPage("right")
+    \/ Phase("right") = "done" /\ Phase("session") # "new" /\ FinishPage("left")
+    \/ Admit("session")
+HoldSpec == Init /\ [][HoldStep]_s /\ WF_s(HoldStep)
+EarlierRelease == Phase("session") = "notStarted" /\ Phase("right") # "new" => Earlier("session", "right")
+HoldResolved == <> (Phase("left") = "done" /\ Phase("session") \in {"running", "notStarted"})
 ===========================================================================

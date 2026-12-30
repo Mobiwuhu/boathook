@@ -1,6 +1,7 @@
 import { t } from "@boathook/i18n";
 import type { PageActivity } from "../browser/activity.ts";
 import {
+	type CommandReport,
 	type CommandSuccess,
 	commandText,
 	jsonResponse,
@@ -12,12 +13,15 @@ import type { Observation } from "./observe.ts";
 // One plan belongs to one request. The supervisor may send a timeout while
 // the handler is still waiting for Chrome, so read the evidence at reply time.
 export class ActionProgress {
+	receiver?: { actionId: string; json: boolean };
 	private tabId?: string;
 	private startedAt?: number;
 	private result?: CommandSuccess;
 	private observedTab?: string;
 	private activity?: PageActivity;
 	private network?: Observation["network"];
+
+	constructor(readonly observeRequested = false) {}
 
 	bind(tabId: string, activity?: PageActivity) {
 		this.tabId = tabId;
@@ -55,8 +59,10 @@ export class ActionProgress {
 	}
 
 	receipt(response: Response): Response {
-		if (response.ok || response.report) return response;
+		if (response.ok || response.report || this.receiver?.json === false)
+			return response;
 		const tabId = this.tabId;
+		const actionId = this.receiver?.actionId;
 		const result = this.result;
 		const network = this.network ?? this.activity?.summary(0);
 		const target = this.observedTab ?? (network && tabId);
@@ -67,16 +73,25 @@ export class ActionProgress {
 					network,
 				}
 			: undefined;
-		const report =
+		const report: CommandReport =
 			result && tabId
-				? completedAction(result, true, { tabId, observation })
-				: jsonResponse({
-						action: {
-							tabId,
-							status: this.startedAt === undefined ? "not-started" : "unknown",
-						},
-						observation,
-					});
+				? completedAction(result, true, { actionId, tabId, observation })
+				: {
+						kind: "action",
+						...jsonResponse({
+							action: {
+								id: actionId,
+								tabId,
+								status:
+									this.startedAt === undefined ? "not-started" : "unknown",
+							},
+							observation:
+								observation ??
+								(this.observeRequested
+									? { status: "skipped", tabId }
+									: undefined),
+						}),
+					};
 		return { ...response, report };
 	}
 }
@@ -89,42 +104,22 @@ type Details = {
 	activeTabId?: string;
 };
 
-// Only enrich a receipt we created. An eval or script can legitimately return
-// arbitrary JSON with fields named "action" or "result".
-class CompletedAction {
-	readonly action: { id?: string; tabId: string; status: "completed" };
-	readonly result: unknown;
-	readonly openedTabIds?: string[];
-	readonly activeTabId?: string;
-	readonly observation?: Observation;
-
-	constructor(value: unknown, details: Details) {
-		this.action = {
-			id: details.actionId,
-			tabId: details.tabId,
-			status: "completed",
-		};
-		this.result = value;
-		this.observation = details.observation;
-		this.openedTabIds = details.openedTabIds;
-		this.activeTabId = details.activeTabId;
-	}
-}
-
 export function completedAction(
 	value: CommandSuccess,
 	json: boolean,
 	details: Details,
-): CommandSuccess {
+): CommandReport {
 	const { tabId, actionId, openedTabIds, activeTabId } = details;
 	const { attachments } = value;
 	if (json) {
-		const previous = value.data;
-		const data =
-			previous instanceof CompletedAction
-				? { ...previous, action: { ...previous.action, id: actionId } }
-				: new CompletedAction(previous, details);
-		return { ...jsonResponse(data), attachments };
+		const data = {
+			action: { id: actionId, tabId, status: "completed" },
+			result: value.data,
+			openedTabIds,
+			activeTabId,
+			observation: details.observation,
+		};
+		return { ...jsonResponse(data), kind: "action", attachments };
 	}
 	let data = commandText(value);
 	if (actionId)
@@ -140,18 +135,19 @@ export function completedAction(
 	}
 	const observation = details.observation;
 	if (observation) {
+		const { error, ...summary } = observation;
 		data += t("daemon.actionResult.actionCompletedObservation", {
 			tabId,
 			tabId2: observation.tabId,
 			status: observation.status,
 		});
 		if (observation.status !== "completed")
-			data += t("daemon.actionResult.runSnapshotThatTabDoNot");
+			data += ` ${error?.message ?? t("daemon.actionResult.checkTabBeforeSnapshot")}`;
 		if (typeof observation.snapshot === "string") {
-			const { snapshot, ...details } = observation;
+			const { snapshot, ...details } = summary;
 			data += `\n${snapshot}\n${JSON.stringify(details)}`;
 		} else if (observation.status === "completed" || observation.network)
-			data += `\n${JSON.stringify(observation)}`;
+			data += `\n${JSON.stringify(summary)}`;
 	}
 	return { ok: true, data, attachments };
 }
