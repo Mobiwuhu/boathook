@@ -7,6 +7,89 @@ import { writeArtifactFile } from "./store.ts";
 
 type Size = { width: number; height: number };
 
+export type ActionEventKind = "click" | "key" | "nav" | "cmd";
+
+export type ActionEvent = {
+	t: number;
+	kind: ActionEventKind;
+};
+
+/**
+ * Convert raw recording-relative action events (ms) into settled post-action
+ * timestamps (seconds, 2 decimals) suitable for MP4 container metadata.
+ */
+export function computeActionTimestamps(
+	events: ActionEvent[],
+	durationSeconds: number,
+): number[] {
+	if (events.length === 0 || !Number.isFinite(durationSeconds)) return [];
+	const maxSec = Math.max(0.1, durationSeconds - 0.1);
+	const maxMs = maxSec * 1000;
+	const sorted = events
+		.filter((ev) => Number.isFinite(ev.t) && ev.t >= 0)
+		.sort((a, b) => a.t - b.t);
+	if (sorted.length === 0) return [];
+
+	type Cluster = { startMs: number; endMs: number; kind: ActionEventKind };
+	const clusters: Cluster[] = [];
+	for (const ev of sorted) {
+		const prev = clusters[clusters.length - 1];
+		const gapLimit = ev.kind === "key" ? 1200 : ev.kind === "click" ? 400 : 0;
+		if (
+			prev &&
+			prev.kind === ev.kind &&
+			gapLimit > 0 &&
+			ev.t - prev.endMs <= gapLimit
+		) {
+			prev.endMs = ev.t;
+		} else {
+			clusters.push({ startMs: ev.t, endMs: ev.t, kind: ev.kind });
+		}
+	}
+
+	const rawSeconds: number[] = [];
+	for (let i = 0; i < clusters.length; i++) {
+		const cluster = clusters[i];
+		if (!cluster) continue;
+		const next = clusters[i + 1];
+		const settleOffset =
+			cluster.kind === "cmd" ? 250 : cluster.kind === "nav" ? 400 : 500;
+		let targetMs = cluster.endMs + settleOffset;
+		if (next && next.startMs > cluster.endMs + 150) {
+			targetMs = Math.min(targetMs, next.startMs - 100);
+		}
+		targetMs = Math.max(100, Math.min(targetMs, maxMs));
+		rawSeconds.push(Math.round(targetMs / 10) / 100);
+	}
+
+	rawSeconds.sort((a, b) => a - b);
+	const deduped: number[] = [];
+	for (const ts of rawSeconds) {
+		const last = deduped[deduped.length - 1];
+		if (last !== undefined && ts - last < 0.8) {
+			deduped[deduped.length - 1] = ts;
+		} else {
+			deduped.push(ts);
+		}
+	}
+	return deduped;
+}
+
+export async function videoDurationSeconds(
+	file: Blob,
+): Promise<number | undefined> {
+	try {
+		using input = new Input({
+			source: new BlobSource(file),
+			formats: [WEBM],
+		});
+		const duration = await input.computeDuration();
+		if (Number.isFinite(duration) && duration > 0) return duration;
+	} catch {
+		// Fall back to wall-clock elapsed time when container omits duration.
+	}
+}
+
 export function videoContentType(path: string) {
 	return path.toLowerCase().endsWith(".mp4") ? "video/mp4" : "video/webm";
 }
@@ -51,8 +134,9 @@ export async function exportVideo(options: {
 	out: string;
 	ffmpeg?: string;
 	signal?: AbortSignal;
+	actionTimestamps?: number[];
 }) {
-	const { source, out, ffmpeg, signal } = options;
+	const { source, out, ffmpeg, signal, actionTimestamps } = options;
 	const raw = Bun.file(source);
 	if (!raw.size)
 		throw new Error(t("commands.video.recordingDidNotProduceVideoFile"));
@@ -67,6 +151,7 @@ export async function exportVideo(options: {
 				};
 			if (!ffmpeg)
 				throw new Error(t("commands.video.ffmpegRequiredForPostProcess"));
+			const hasActions = Boolean(actionTimestamps?.length);
 			const child = Bun.spawn(
 				[
 					ffmpeg,
@@ -87,7 +172,13 @@ export async function exportVideo(options: {
 					"-pix_fmt",
 					"yuv420p",
 					"-movflags",
-					"+faststart",
+					hasActions ? "+faststart+use_metadata_tags" : "+faststart",
+					...(hasActions && actionTimestamps
+						? [
+								"-metadata",
+								`boathook_actions=${JSON.stringify({ v: 1, t: actionTimestamps })}`,
+							]
+						: []),
 					"-f",
 					"mp4",
 					resolve(pending),

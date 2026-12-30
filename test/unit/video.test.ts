@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import {
+	computeActionTimestamps,
 	resolveFfmpeg,
 	videoDimensions,
 } from "../../packages/core/src/artifacts/video-export.ts";
@@ -70,10 +71,19 @@ function mockPage({
 		}),
 	};
 	const removeBinding = mock(async () => {});
-	const exposeBinding = mock(async () => {
-		onReturn("binding");
-		return { dispose: removeBinding };
-	});
+	let bindingHandler:
+		| ((source: { frame: unknown }, kind?: unknown) => void)
+		| undefined;
+	const exposeBinding = mock(
+		async (
+			_name: string,
+			fn?: (source: { frame: unknown }, kind?: unknown) => void,
+		) => {
+			bindingHandler = fn;
+			onReturn("binding");
+			return { dispose: removeBinding };
+		},
+	);
 	const removeInit = mock(async () => {});
 	const addInitScript = mock(async () => {
 		onReturn("init");
@@ -86,6 +96,13 @@ function mockPage({
 		}),
 		isDetached: () => false,
 	};
+	const loadListeners = new Set<() => void>();
+	const on = mock((event: string, listener: () => void) => {
+		if (event === "load") loadListeners.add(listener);
+	});
+	const off = mock((event: string, listener: () => void) => {
+		if (event === "load") loadListeners.delete(listener);
+	});
 	const page = {
 		frames: () => [frame],
 		screencast,
@@ -94,6 +111,8 @@ function mockPage({
 		exposeBinding,
 		addInitScript,
 		evaluate,
+		on,
+		off,
 	} as unknown as Page;
 	return {
 		page,
@@ -104,6 +123,14 @@ function mockPage({
 		removeBinding,
 		removeInit,
 		frame,
+		on,
+		off,
+		emitAction(kind: "click" | "key") {
+			bindingHandler?.({ frame }, kind);
+		},
+		emitLoad() {
+			for (const listener of loadListeners) listener();
+		},
 	};
 }
 
@@ -763,5 +790,112 @@ describe.skipIf(!ffmpeg)("video encoding", () => {
 			data: { size: { width: 162, height: 122 } },
 			attachments: [{ name: "Video", path, contentType: "video/mp4" }],
 		});
+	});
+
+	test("computes settled post-action timestamps with burst clustering and dedup", () => {
+		expect(computeActionTimestamps([], 10)).toEqual([]);
+		expect(
+			computeActionTimestamps(
+				[
+					{ t: 1000, kind: "click" },
+					{ t: 1300, kind: "cmd" },
+					{ t: 4000, kind: "key" },
+					{ t: 4300, kind: "key" },
+					{ t: 4900, kind: "key" },
+					{ t: 12000, kind: "nav" },
+					{ t: 14950, kind: "cmd" },
+				],
+				15,
+			),
+		).toEqual([1.55, 5.4, 12.4, 14.9]);
+
+		expect(
+			computeActionTimestamps(
+				[
+					{ t: 1000, kind: "click" },
+					{ t: 1250, kind: "click" },
+					{ t: 3000, kind: "click" },
+				],
+				10,
+			),
+		).toEqual([1.75, 3.5]);
+	});
+
+	test("embeds boathook_actions metadata into MP4 and surfaces actionTimestamps in JSON", async () => {
+		const probe = Bun.which("ffprobe");
+		if (!probe) return;
+		const longSourcePath = join(directory, "long-source.webm");
+		encode(
+			"-f",
+			"lavfi",
+			"-i",
+			"color=c=white:s=160x120:d=5:r=6,format=yuv444p",
+			"-c:v",
+			"libvpx-vp9",
+			longSourcePath,
+		);
+		const obj = mockPage({ bytes: readFileSync(longSourcePath) });
+		const { video, run } = setup(undefined, true);
+		const t0 = Date.now();
+		setSystemTime(t0);
+		try {
+			expect(
+				(
+					await run(
+						["start", "--size", "160x120", "--fps", "6", "--cursor"],
+						obj.page,
+					)
+				).ok,
+			).toBe(true);
+
+			setSystemTime(t0 + 500);
+			obj.emitAction("click");
+			setSystemTime(t0 + 2000);
+			obj.emitAction("key");
+			setSystemTime(t0 + 2400);
+			obj.emitAction("key");
+			setSystemTime(t0 + 3800);
+			video.recordAction(obj.page, "cmd");
+			setSystemTime(t0 + 4200);
+			obj.emitLoad();
+
+			setSystemTime(t0 + 5000);
+			const out = join(directory, "actions-meta.mp4");
+			const stopRes = (await run(["stop", "--out", out])) as {
+				ok: boolean;
+				data: { actionTimestamps?: number[] };
+			};
+			expect(stopRes.ok).toBe(true);
+			expect(stopRes.data.actionTimestamps).toEqual([1, 2.9, 4.6]);
+			expect(obj.off).toHaveBeenCalledTimes(1);
+
+			expect(await videoDimensions(Bun.file(out), "avc")).toEqual({
+				width: 160,
+				height: 120,
+			});
+
+			const info = spawnSync(
+				probe,
+				[
+					"-v",
+					"error",
+					"-show_entries",
+					"format_tags=boathook_actions",
+					"-of",
+					"json",
+					out,
+				],
+				{ encoding: "utf8" },
+			);
+			expect(info.status).toBe(0);
+			const parsed = JSON.parse(info.stdout) as {
+				format?: { tags?: { boathook_actions?: string } };
+			};
+			expect(JSON.parse(parsed.format?.tags?.boathook_actions ?? "{}")).toEqual(
+				{ v: 1, t: [1, 2.9, 4.6] },
+			);
+		} finally {
+			setSystemTime();
+		}
 	});
 });

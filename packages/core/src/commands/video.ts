@@ -13,12 +13,17 @@ import {
 } from "../artifacts/store.ts";
 import {
 	attachCursorOverlay,
+	attachPageLoadTracker,
 	type VideoLifecycle,
 } from "../artifacts/video-cursor.ts";
 import {
+	type ActionEvent,
+	type ActionEventKind,
+	computeActionTimestamps,
 	exportVideo,
 	requireFfmpeg,
 	videoContentType,
+	videoDurationSeconds,
 } from "../artifacts/video-export.ts";
 import { measure } from "../browser/display.ts";
 import type { Response } from "../ipc/protocol.ts";
@@ -39,12 +44,14 @@ type SavedVideo = {
 	path: string;
 	elapsed: number;
 	sizeBytes: number;
+	actionTimestamps?: number[];
 };
 type Recording = {
 	confirmed: boolean;
 	page: Page;
 	startedAt: number;
 	staging: string;
+	actionEvents: ActionEvent[];
 	started: ReturnType<typeof begin>;
 	finishing?: Promise<SavedVideo>;
 };
@@ -67,6 +74,7 @@ async function begin(
 	page: Page,
 	path: string,
 	lifecycle: VideoLifecycle,
+	onAction: (kind: ActionEventKind) => void,
 	size?: Size,
 	{ signal, fps, cursor: showCursor }: StartVideoOptions = {},
 ) {
@@ -79,13 +87,17 @@ async function begin(
 			...(fps === undefined ? {} : { fps }),
 		}),
 	);
+	let nav: { dispose: () => Promise<void> } | undefined;
 	try {
 		signal?.throwIfAborted();
+		nav = await attachPageLoadTracker(page, lifecycle, () => onAction("nav"));
+		signal?.throwIfAborted();
 		const cursor = showCursor
-			? await attachCursorOverlay(page, lifecycle, signal)
+			? await attachCursorOverlay(page, lifecycle, signal, onAction)
 			: undefined;
-		return { capture, cursor };
+		return { capture, cursor, nav };
 	} catch (error) {
+		await nav?.dispose().catch(() => {});
 		await lifecycle(() => capture.dispose()).catch(() => {});
 		throw error;
 	}
@@ -111,6 +123,14 @@ export function createVideoState({
 			);
 	}
 
+	function recordAction(page: Page, kind: ActionEventKind = "cmd"): void {
+		if (!recording?.confirmed || recording.page !== page) return;
+		recording.actionEvents.push({
+			t: Math.max(0, Date.now() - recording.startedAt),
+			kind,
+		});
+	}
+
 	async function start(
 		page: Page,
 		size?: Size,
@@ -120,15 +140,25 @@ export function createVideoState({
 			throw new Error(t("commands.video.videoRecordingAlreadyInProgressStop"));
 
 		const staging = join(directory, `.recording-${randomUUID()}`);
+		const startedAt = Date.now();
+		const actionEvents: ActionEvent[] = [];
+		const pushAction = (kind: ActionEventKind) => {
+			actionEvents.push({
+				t: Math.max(0, Date.now() - startedAt),
+				kind,
+			});
+		};
 		const current: Recording = {
 			confirmed: false,
 			page,
-			startedAt: Date.now(),
+			startedAt,
 			staging,
+			actionEvents,
 			started: begin(
 				page,
 				join(staging, "recording.webm"),
 				lifecycle,
+				pushAction,
 				size,
 				options,
 			),
@@ -151,7 +181,7 @@ export function createVideoState({
 		path: string,
 		signal?: AbortSignal,
 	): Promise<SavedVideo> {
-		const { capture, cursor } = await current.started;
+		const { capture, cursor, nav } = await current.started;
 		// Before dispose the caller can still choose another destination.
 		const ffmpeg =
 			videoContentType(path) === "video/mp4" ? requireFfmpeg() : undefined;
@@ -165,15 +195,29 @@ export function createVideoState({
 			try {
 				await lifecycle(() => capture.dispose());
 			} finally {
+				await nav?.dispose();
 				await cursor?.dispose();
 			}
+			const sourceDuration = await videoDurationSeconds(Bun.file(source));
+			const durationSeconds = sourceDuration ?? Math.max(elapsedMs / 1000, 0.5);
+			const actionTimestamps = computeActionTimestamps(
+				current.actionEvents,
+				durationSeconds,
+			);
 			const result = await exportVideo({
 				source,
 				out: path,
 				ffmpeg,
 				signal,
+				actionTimestamps:
+					actionTimestamps.length > 0 ? actionTimestamps : undefined,
 			});
-			saved = { path, elapsed: Math.floor(elapsedMs / 1000), ...result };
+			saved = {
+				path,
+				elapsed: Math.floor(elapsedMs / 1000),
+				...result,
+				...(actionTimestamps.length > 0 ? { actionTimestamps } : {}),
+			};
 		} catch (error) {
 			if (!Bun.file(source).size) throw error;
 			const original = defaultArtifactPath(directory, "video-original", "webm");
@@ -224,6 +268,7 @@ export function createVideoState({
 		if (recording !== current) return;
 		interrupted = true;
 		const started = await current.started.catch(() => undefined);
+		await started?.nav?.dispose().catch(() => {});
 		await started?.cursor?.dispose().catch(() => {});
 		await release(current);
 	}
@@ -233,6 +278,7 @@ export function createVideoState({
 		start,
 		finish,
 		interrupt,
+		recordAction,
 		status(json = false): Response {
 			if (json) {
 				const startedAt = recording?.confirmed
@@ -378,6 +424,9 @@ export async function stopVideo(
 					size: file.size,
 					sizeBytes: file.sizeBytes,
 					elapsedSeconds: file.elapsed,
+					...(file.actionTimestamps?.length
+						? { actionTimestamps: file.actionTimestamps }
+						: {}),
 				})
 			: {
 					ok: true as const,

@@ -36,6 +36,10 @@ function install(name: string) {
 	arrow.append(shape);
 	root.append(arrow);
 
+	function report(kind: "click" | "key") {
+		const send = (window as unknown as Record<string, unknown>)[name];
+		if (typeof send === "function") void send(kind).catch(() => {});
+	}
 	function paint(event: PointerEvent) {
 		if (!event.isTrusted || event.pointerType !== "mouse") return;
 		if (event.type === "pointerout") {
@@ -49,6 +53,10 @@ function install(name: string) {
 		}
 		const { clientX: x, clientY: y } = event;
 		arrow.style.transform = `translate(${x}px,${y}px) scale(${event.buttons ? 0.8 : 1})`;
+		if (event.type === "pointerup") {
+			report("click");
+			return;
+		}
 		if (event.type !== "pointerdown") return;
 		const ring = document.createElement("div");
 		ring.style.cssText = /* i18n-technical: Click ripple CSS */ `
@@ -69,6 +77,19 @@ function install(name: string) {
 		"pointerout",
 	] as const)
 		window.addEventListener(type, paint, options);
+	// Forward throttled keydown timestamps only — never read key values or text.
+	let lastKey = 0;
+	window.addEventListener(
+		"keydown",
+		(event) => {
+			if (!event.isTrusted) return;
+			const now = performance.now();
+			if (now - lastKey < 300) return;
+			lastKey = now;
+			report("key");
+		},
+		options,
+	);
 	window.addEventListener(`${name}-hide`, () => host.remove(), options);
 	window.addEventListener(
 		name,
@@ -90,6 +111,7 @@ export async function attachCursorOverlay(
 	page: Page,
 	lifecycle: VideoLifecycle,
 	signal?: AbortSignal,
+	onAction?: (kind: "click" | "key") => void,
 ) {
 	const name = `__boathookCursor_${randomUUID()}`;
 	// CDP can deliver a move directly to an out-of-process frame without
@@ -97,7 +119,11 @@ export async function attachCursorOverlay(
 	let active: Frame | undefined;
 	const resources = new AsyncDisposableStack();
 	const binding = await lifecycle(() =>
-		page.exposeBinding(name, async ({ frame }) => {
+		page.exposeBinding(name, async ({ frame }, kind?: unknown) => {
+			if (kind === "click" || kind === "key") {
+				onAction?.(kind);
+				return;
+			}
 			const previous = active;
 			active = frame;
 			if (previous && previous !== frame && !previous.isDetached())
@@ -138,4 +164,31 @@ export async function attachCursorOverlay(
 		await dispose().catch(() => {});
 		throw error;
 	}
+}
+
+export async function attachPageLoadTracker(
+	page: Page,
+	lifecycle: VideoLifecycle,
+	onLoad: () => void,
+) {
+	if (typeof page.on !== "function") {
+		return { dispose: async () => {} };
+	}
+	let active = true;
+	const listener = () => {
+		if (active) onLoad();
+	};
+	await lifecycle(async () => {
+		page.on("load", listener);
+	});
+	return {
+		dispose: async () => {
+			if (!active) return;
+			active = false;
+			if (typeof page.off !== "function") return;
+			await lifecycle(async () => {
+				page.off("load", listener);
+			}).catch(() => {});
+		},
+	};
 }

@@ -280,7 +280,13 @@ export function createSessionCommands(
 					}),
 				};
 			}
-			if (!value.ok || (!opened && !activity)) return value;
+			const mutating =
+				definition.effect !== "read" && definition.effect !== "wait";
+			if (!value.ok || (!opened && !activity)) {
+				if (value.ok && mutating)
+					videos.recordAction(browser.expose(page), "cmd");
+				return value;
+			}
 			const target = followed ?? tab;
 			const observed =
 				activity &&
@@ -302,6 +308,7 @@ export function createSessionCommands(
 						),
 					),
 				));
+			if (mutating) videos.recordAction(browser.expose(page), "cmd");
 			return completedAction(value, !!request.json, {
 				tabId: tab.identity.id,
 				openedTabIds: opened?.openedTabIds,
@@ -383,9 +390,24 @@ export function createSessionCommands(
 			request,
 			withPage: (run) =>
 				useSelected((tab) =>
-					browser.run(tabs.page(tab), execution, (signal) =>
-						usePage(tab, request, { ...execution, signal }, keepsSnapshot, run),
-					),
+					browser.run(tabs.page(tab), execution, async (signal) => {
+						const result = await usePage(
+							tab,
+							request,
+							{ ...execution, signal },
+							keepsSnapshot,
+							run,
+						);
+						if (
+							!keepsSnapshot &&
+							request.cmd !== "video" &&
+							request.cmd !== "screenshot" &&
+							request.cmd !== "trace"
+						) {
+							videos.recordAction(browser.expose(tabs.page(tab)), "cmd");
+						}
+						return result;
+					}),
 				),
 			withContext: (run) => {
 				checkBudget(execution);
