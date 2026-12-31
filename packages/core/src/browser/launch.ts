@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { t } from "@boathook/i18n";
 import { type BrowserContextOptions, chromium } from "playwright";
+import { chromeEnvironment } from "../runtime/executables.ts";
 import { createLogger } from "../runtime/logger.ts";
 import { ensurePrivateDirectory } from "../storage/files.ts";
 import { closeProfileBrowser } from "./close.ts";
@@ -40,6 +41,7 @@ export async function launchChrome(options: BrowserOptions) {
 	const context = await chromium.launchPersistentContext(profile, {
 		...patchrightOptions,
 		channel: "chrome",
+		env: chromeEnvironment(),
 		// The daemon drains requests before closing Chrome on termination signals.
 		handleSIGINT: false,
 		handleSIGTERM: false,

@@ -15,3 +15,18 @@ export function chromeExecutable(): string | undefined {
 		(bundled && existsSync(bundled) ? bundled : undefined)
 	);
 }
+
+export function chromeEnvironment(
+	env = process.env,
+	platform = process.platform,
+): NodeJS.ProcessEnv | undefined {
+	if (platform !== "linux" && platform !== "darwin") return;
+	const key = platform === "darwin" ? "MAC_CHROMIUM_TMPDIR" : "TMPDIR";
+	const root = env[key];
+	if (!root) return;
+	// Chrome for Testing appends a random directory and /SingletonSocket.
+	// Chromium allows 253 path bytes on macOS and 107 on Linux.
+	const maxRootBytes = platform === "darwin" ? 253 - 53 : 107 - 45;
+	if (Buffer.byteLength(root.replace(/\/+$/, "")) > maxRootBytes)
+		return { ...env, [key]: "/tmp" };
+}

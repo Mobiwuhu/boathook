@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { t } from "@boathook/i18n";
 import { chromium } from "playwright";
 import {
+	chromeEnvironment,
 	chromeExecutable,
 	compiledExecutable,
 } from "../runtime/executables.ts";
@@ -64,6 +65,7 @@ export async function runTraceViewer(trace: string, port?: string) {
 		if (desktop && port === undefined) {
 			const context = await chromium.launchPersistentContext("", {
 				channel: "chrome",
+				env: chromeEnvironment(),
 				executablePath: chromeExecutable(),
 				headless: false,
 				viewport: null,
