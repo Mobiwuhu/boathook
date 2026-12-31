@@ -11,6 +11,7 @@ import {
 	TRACE_ARTIFACT_KIND,
 	VIDEO_ARTIFACT_KIND,
 } from "../../artifacts/store.ts";
+import { VIDEO_STOP_TIMEOUT_MS } from "../../artifacts/video-export.ts";
 import { videoLabel } from "../../ipc/protocol.ts";
 import { handleScreenshotDiff } from "../diff-screenshot.ts";
 import { handlePdf } from "../pdf.ts";
@@ -285,7 +286,7 @@ export const artifactsCommands = {
 			}),
 			stop: parsedContextCommand({
 				description: t("help.artifacts.stopRecordingAndSaveVideo"),
-				defaultTimeoutMs: 60_000,
+				defaultTimeoutMs: VIDEO_STOP_TIMEOUT_MS,
 				options: z.object({ out: callerPath().min(1).optional() }),
 				run: ({ input, videoState, request, signal }) =>
 					stopVideo(videoState, input.options.out, request.json, signal),

@@ -116,8 +116,9 @@ boathook --session qa --tab home tab keep throttled
 | --- | --- |
 | `back`、`forward`、`reload` | 10 秒 |
 | `trace stop` | 30 秒 |
-| `benchmark`、`video stop` | 60 秒 |
+| `benchmark` | 60 秒 |
 | `goto` | 最多等 60 秒到 `DOMContentLoaded`，随后最多再等 5 秒到 `load` |
+| `video stop` | 40 分钟 |
 
 命令内的每一步都使用剩余时间。例如，`login` 最多用 5 秒查找首选输入框或按钮，找不到时再尝试其他名称。填写或点击一旦开始，超时后就会停止尝试。请先检查页面，再决定是否重试。
 
@@ -324,6 +325,8 @@ boathook --session qa viewport set 640 480 2
 `screenshot take` 默认截取视口。用 `--full` 截取整页。超高页面降级为视口截图，回执标记 `truncated: true`。`--selector CSS_OR_REF` 在选中帧内定位唯一元素，裁剪范围使用主页面的 CSS 坐标。原节点被替换后，即使位置和大小相同，旧图也会失效。JSON 提供 CSS 截图范围、实际像素尺寸、滚动位置、视觉视口和每页独立的 `screenshotId`。只有该页最新的稳定截图可用于坐标换算。导航、滚动、调整尺寸后，或 `usable` 为 false 时请重新截图。DOM 引用使用独立的 `snapshotId`。页面可能在点击时变化，优先用元素引用。
 
 `boathook --session qa video start` 录制开录时的 CLI 当前页。手动点击 Chrome 标签不会改变 CLI 当前页。用 `boathook --session qa --tab red video start` 可直接录制名为 `red` 的标签页。开录后切页不影响录像。每个会话同时只能录一页，用 `boathook --session qa video stop --out demo.webm` 停止并保存（当 `--out` 以 `.mp4` 结尾时通过 `ffmpeg` 输出 H.264 MP4）。加上全局选项 `--json` 后，可从 `data.path` 或 `attachments` 中的 `video/webm` / `video/mp4` 附件读取文件的绝对路径。
+
+录制时长没有固定上限。`video stop` 默认用 40 分钟作为停录和保存的总时限。导出 MP4 时，转码也计入这 40 分钟。
 
 用 `video start --size 640x480` 指定画面尺寸，`--fps 6` 按每秒 6 帧录制（可选 1–60，默认 25）。WebM 由内置录制器按指定帧率直接保存。已开启 `trace start --screenshots` 时，录像沿用追踪的画面尺寸。`video stop` 报告实际尺寸。
 
