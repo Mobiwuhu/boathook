@@ -692,7 +692,7 @@ test("only scheduled actions with distinct execution budgets declare a timeout",
 		forward: 10_000,
 		benchmark: 60_000,
 		"trace stop": 30_000,
-		"video stop": 60_000,
+		"video stop": 2_400_000,
 	});
 });
 

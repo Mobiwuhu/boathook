@@ -6,6 +6,8 @@ import { releaseDirectory } from "../runtime/executables.ts";
 import { writeArtifactFile } from "./store.ts";
 import type { Timeline } from "./video-timeline.ts";
 
+export const VIDEO_STOP_TIMEOUT_MS = 40 * 60_000;
+
 type Size = { width: number; height: number };
 
 export async function videoDurationSeconds(
@@ -141,7 +143,7 @@ export async function exportVideo(options: {
 					stderr: "pipe",
 					signal,
 					killSignal: "SIGKILL",
-					timeout: signal ? undefined : 60000,
+					timeout: signal ? undefined : VIDEO_STOP_TIMEOUT_MS,
 				},
 			);
 			const [code, stderr] = await Promise.all([

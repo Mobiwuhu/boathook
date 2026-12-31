@@ -116,8 +116,9 @@ These actions have their own execution limits. For them, `commands.timeout` chan
 | --- | --- |
 | `back`, `forward`, `reload` | 10 seconds |
 | `trace stop` | 30 seconds |
-| `benchmark`, `video stop` | 60 seconds |
+| `benchmark` | 60 seconds |
 | `goto` | 60 seconds for `DOMContentLoaded`, then up to 5 seconds for `load` |
+| `video stop` | 40 minutes |
 
 Each step uses the time left in the command. For example, `login` can spend up to 5 seconds looking for a preferred field or button before trying another name. Once a fill or click starts, a timeout ends the attempt. Check the page before retrying.
 
@@ -324,6 +325,8 @@ Use `devices list` to see the installed catalog. Chromium emulates screen size, 
 `screenshot take` captures the viewport by default. Use `--full` for the whole page. Very tall pages fall back to the viewport and report `truncated: true`. Use `--selector CSS_OR_REF` to capture one element in the selected frame. The crop uses main-page CSS coordinates. Replacing the original node invalidates its image even if its size and position match. JSON reports the CSS capture rectangle, encoded pixel dimensions, scroll position, visual viewport and a per-tab `screenshotId`. Only the latest stable image is eligible for coordinate lookup. Recapture after navigation, scrolling or resizing, or if `usable` is false. DOM references use a separate `snapshotId`. Prefer an element reference when the layout can change during a click.
 
 Use `boathook --session qa video start` to record the current CLI tab or `boathook --session qa --tab red video start` to record the tab named `red`. Clicking a Chrome tab leaves the CLI selection unchanged. Recording stays on the chosen tab even after you switch tabs. Each session supports one recording at a time. Save it with `boathook --session qa video stop --out demo.webm` (or `--out demo.mp4` for H.264 MP4 via `ffmpeg`). With `--json`, read the saved file’s absolute path from `data.path` or the `video/webm` / `video/mp4` entry in `attachments`.
+
+Recordings have no fixed duration limit. By default, `video stop` has 40 minutes to finalize and save the recording, including any MP4 transcoding.
 
 Use `video start --size 640x480` to set the frame size and `--fps 6` to record at six frames per second (1–60, default 25). WebM uses the bundled recorder at the requested frame rate. When `trace start --screenshots` is already active, the recorder shares its frame size. `video stop` reports the actual dimensions.
 
