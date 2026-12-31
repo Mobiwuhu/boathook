@@ -982,6 +982,8 @@ printf '%s\n' '{"browser":{"serviceWorkers":"block"}}' |
 
 ### Chrome 启动参数
 
+启动会话或 Trace 查看器时，如果临时目录路径过长，容不下 Chrome 的 `SingletonSocket` 路径，boathook 只为 Chrome 子进程设置 `TMPDIR=/tmp`（Linux）或 `MAC_CHROMIUM_TMPDIR=/tmp`（macOS）。终端环境和已保存的用户资料保持不变。
+
 [全局配置](#自动停机和删除)中的 `browser.args` 指定新会话的默认启动参数。
 要保留 Chrome 的本地网络访问检查，只需把 `browser.args` 设为 `[]`。也可以只为一个新会话取消默认参数。
 

@@ -982,6 +982,8 @@ A previously registered Service Worker in a reused profile can still serve reque
 
 ### Chrome launch arguments
 
+If the temporary directory path leaves too little room for Chrome’s `SingletonSocket`, boathook sets `TMPDIR=/tmp` on Linux or `MAC_CHROMIUM_TMPDIR=/tmp` on macOS for the Chrome child process only. Sessions and the Trace Viewer use this check. Your shell environment and saved profiles stay unchanged.
+
 The `browser.args` field in the [global configuration](#automatic-stop-and-removal) sets the default launch arguments for new sessions.
 To keep Chrome’s local network checks enabled, set `browser.args` to `[]` for future sessions, or override it for one new session.
 
