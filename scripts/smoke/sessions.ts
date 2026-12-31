@@ -1695,15 +1695,24 @@ async function checkChromeArgs() {
 		);
 	setSettings(state, flags(["--boathook-test-local"]));
 	try {
-		await run(
-			"session",
-			"start",
-			name,
-			"--url",
-			"chrome://version",
-			"--config",
-			await writeConfigFile("{}"),
+		const longTemp = join(scratch, "临时".repeat(20), "目录".repeat(20));
+		await mkdir(longTemp, { recursive: true });
+		const config = await writeConfigFile("{}");
+		const start = await command(
+			[
+				"session",
+				"start",
+				name,
+				"--url",
+				"chrome://version",
+				"--config",
+				config,
+			],
+			undefined,
+			scratch,
+			{ TMPDIR: longTemp, MAC_CHROMIUM_TMPDIR: longTemp },
 		);
+		assert.equal(start.code, 0, start.out + start.err);
 		assert.match(await readArgs(), /--boathook-test-local/);
 		setSettings(state, flags(["--boathook-test-changed"]));
 		await run("session", "restart", name);
@@ -1720,7 +1729,9 @@ async function checkChromeArgs() {
 	} finally {
 		setSettings(state, {});
 	}
-	console.log("PASS: local Chrome args, session snapshot and opt-out");
+	console.log(
+		"PASS: long Chrome temp path, local args, session snapshot and opt-out",
+	);
 }
 
 async function checkCommandConfig(url: string): Promise<void> {
