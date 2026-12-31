@@ -40,6 +40,7 @@ bunx opensrc <owner>/<repo>      # GitHub repo (e.g., bunx opensrc vercel/ai)
 ## Release commits
 
 - Use Conventional Commits. `fix` bumps patch and `feat` bumps minor. Put `!` before the colon or add a `BREAKING CHANGE:` footer for a major bump, including from `0.x`. Describe the migration in the commit message.
+- Treat CLI changes as compatible when existing plugins work without modification and scripting commands such as `run-code` still accept and pass through existing arguments with the same meaning. In that case, omit `!` and the `BREAKING CHANGE:` footer, even when tightening command validation or adding JSON receipt fields.
 - Use `chore`, `docs`, `test`, `ci`, or `refactor` for maintenance changes that do not affect the release version. Preserve the type and any breaking marker or footer when squashing.
 - CI chooses the highest bump since the previous release after `main` passes. A batch containing only regular maintenance commits skips automatic publication. [Release rules](README.md#release-versioning)
 
