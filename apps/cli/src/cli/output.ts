@@ -15,6 +15,26 @@ function failureExitCode(code: number): number {
 	return Number.isInteger(code) && code > 0 && code <= 255 ? code : 1;
 }
 
+function writeStdout(line: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const finish = (error?: Error | null) => {
+			if (settled) return;
+			settled = true;
+			process.stdout.off("error", onError);
+			if (error) reject(error);
+			else resolve();
+		};
+		const onError = (error: Error) => finish(error);
+		process.stdout.on("error", onError);
+		try {
+			process.stdout.write(line, (error) => finish(error));
+		} catch (error) {
+			finish(error as Error);
+		}
+	});
+}
+
 type OutputTarget = { json?: boolean; session?: string };
 
 type OutputDetails = Pick<Response, "attachments"> & { text?: string };
@@ -33,9 +53,13 @@ export async function writeCommandResponse(
 			...(!target.json && { text: commandText(response) }),
 		});
 		// Wait for the actual receipt, including a large pipe write, before handing
-		// control back to a caller that can dispatch another command.
+		// control back to a caller that can dispatch another command. Use
+		// process.stdout.write instead of Bun.write(Bun.stdout, ...): when stderr
+		// is merged into stdout (`2>&1 | ...`), initializing Bun's stderr flips
+		// the shared pipe fd to O_NONBLOCK and Bun.write spins forever on EAGAIN
+		// once the kernel pipe buffer fills.
 		try {
-			await Bun.write(Bun.stdout, line);
+			await writeStdout(line);
 			return true;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
